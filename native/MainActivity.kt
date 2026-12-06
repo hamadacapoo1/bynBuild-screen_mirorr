@@ -1,6 +1,8 @@
 package com.example.screen_cast
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -28,14 +30,18 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                             return@setMethodCallHandler
                         }
-                        try {
-                            pending = result
-                            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                            @Suppress("DEPRECATION")
-                            startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
-                        } catch (e: Exception) {
-                            pending = null
-                            result.error("START", e.message, null)
+                        pending = result
+                        // إذن الميكروفون لازم لالتقاط صوت الجهاز (أندرويد 10+)، والعرض بيشتغل حتى لو رفضته
+                        if (Build.VERSION.SDK_INT >= 29 &&
+                            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            try {
+                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1002)
+                            } catch (e: Exception) {
+                                launchProjection()
+                            }
+                        } else {
+                            launchProjection()
                         }
                     }
                     "getCreds" -> {
@@ -73,6 +79,7 @@ class MainActivity : FlutterActivity() {
                             "ip" to localIp(),
                             "port" to MirrorService.TLS_PORT,
                             "fp" to MirrorService.fp,
+                            "audio" to MirrorService.audioOn,
                             "err" to MirrorService.err
                         )
                     )
@@ -147,6 +154,23 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun launchProjection() {
+        val r = pending ?: return
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
+        } catch (e: Exception) {
+            pending = null
+            r.error("START", e.message, null)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1002) launchProjection()
     }
 
     @Suppress("DEPRECATION")

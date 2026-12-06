@@ -55,6 +55,7 @@ class _HomeState extends State<Home> {
   int clients = 0;
   int port = 8443;
   String fp = '';
+  bool audioOn = false;
   String err = '';
   String pin = '';
   bool ctlOn = false;
@@ -404,6 +405,7 @@ class _HomeState extends State<Home> {
         ip = m['ip'] as String?;
         port = (m['port'] as int?) ?? 8443;
         fp = (m['fp'] as String?) ?? '';
+        audioOn = m['audio'] == true;
         err = (m['err'] as String?) ?? '';
         pin = (m['pin'] as String?) ?? '';
         ctlOn = m['control'] == true;
@@ -511,8 +513,8 @@ class _HomeState extends State<Home> {
               ),
               const SizedBox(height: 8),
               Text(
-                  'لازم تكتب العنوان بالبورت (${port}). ولو كتبت $ip:8080 أو http:// '
-                  'هيتحوّل لـ HTTPS لوحده.',
+                  'اكتب العنوان كامل بـ https:// والبورت ($port). '
+                  'أو اكتب $ip:8080 بس وهيتحوّل لـ HTTPS لوحده.',
                   style: TextStyle(color: Colors.amber.shade200)),
               const SizedBox(height: 8),
               Text(
@@ -526,6 +528,18 @@ class _HomeState extends State<Home> {
                     textDirection: TextDirection.ltr,
                     style: const TextStyle(fontSize: 11)),
               ],
+              const SizedBox(height: 8),
+              Row(children: [
+                Icon(audioOn ? Icons.volume_up : Icons.volume_off,
+                    size: 20,
+                    color: audioOn ? Colors.greenAccent : Colors.orange.shade300),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(audioOn
+                      ? 'الصوت جاهز: اضغط زر "الصوت" في قايمة المتصفح (☰) عشان تشغله'
+                      : 'الصوت مش متاح (محتاج أندرويد 10+ وإذن الميكروفون)'),
+                ),
+              ]),
               const SizedBox(height: 8),
               Text('هيطلب منك اليوزر والباسورد: ${userCtl.text}',
                   style: TextStyle(color: Colors.white.withAlpha(170))),
@@ -698,7 +712,7 @@ class _HomeState extends State<Home> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              'ملحوظة: العرض عبر المتصفح بدون صوت. للصوت استخدم الكاست.',
+              'ملحوظة: الصوت في المتصفح بيشتغل على أندرويد 10+ بس، وبعض التطبيقات بتمنع التقاط صوتها. للصوت الكامل استخدم الكاست.',
               style: TextStyle(color: Colors.white.withAlpha(150)),
             ),
           ),

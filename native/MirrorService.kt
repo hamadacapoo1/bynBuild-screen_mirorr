@@ -24,6 +24,15 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.annotation.TargetApi
 import android.util.Base64
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import android.util.DisplayMetrics
 import android.view.Display
@@ -43,9 +52,7 @@ import java.util.Date
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
-import javax.net.ssl.SSLSocket
 import java.io.InputStream
-import java.io.PushbackInputStream
 import javax.security.auth.x500.X500Principal
 import java.security.SecureRandom
 import java.net.Socket
@@ -76,6 +83,9 @@ class MirrorService : Service() {
 
         @Volatile
         var fp = ""
+
+        @Volatile
+        var audioOn = false
 
         @Volatile
         var err = ""
@@ -109,6 +119,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-
 <button id="bq">الجودة</button>
 <button id="bo">الدوران</button>
 <button id="bl">اللغة: عربي</button>
+<button id="ba">الصوت: مغلق</button>
 <button id="bf">ملء الشاشة</button>
 <div id="s"></div>
 </div><div id="t"></div></div>
@@ -119,7 +130,7 @@ var mt=0;
 function msg(t){S.textContent=t||'';if(t){P.classList.add('o');clearTimeout(mt);mt=setTimeout(function(){P.classList.remove('o')},4000)}}
 function say(r){if(r==='ok'){msg('');return}msg(r==='badpin'?'رقم الـ PIN غلط':r==='locked'?'محاولات كتير، استنى نص دقيقة':r==='nosvc'?'خدمة التحكم مش مفعلة على الجهاز':'الجهاز ماقدرش ينفذ الأمر')}
 function call(a,extra,cb,eb){
-fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز');if(eb){eb()}})}
+fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||''),{credentials:'same-origin'}).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز');if(eb){eb()}})}
 v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};
 v.ondragstart=function(){return false};
 q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';try{q('kb').focus()}catch(x){}v.style.cursor='crosshair';msg('اكتب من الكيبورد مباشرة (بعد ما تضغط على خانة الكتابة في الجهاز)')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
@@ -191,6 +202,30 @@ if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
 var m=mk(e);if(m===null)return;
 e.preventDefault();var t=q('tx');t.setRangeText(m,t.selectionStart,t.selectionEnd,'end')};
 q('bf').onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}};
+var ac=null,aOn=false,aId=0,nextT=0,pend=new Uint8Array(0),AC=window.AudioContext||window.webkitAudioContext;
+function aStop(m){aOn=false;aId++;pend=new Uint8Array(0);q('ba').className='';q('ba').textContent='الصوت: مغلق';if(m){msg(m)}}
+function aFeed(u8){
+if(pend.length){var m=new Uint8Array(pend.length+u8.length);m.set(pend,0);m.set(u8,pend.length);u8=m;pend=new Uint8Array(0)}
+var n=u8.length-(u8.length%4);
+if(n<=0){pend=u8;return}
+if(n<u8.length){pend=u8.slice(n)}
+var s=new Int16Array(u8.buffer.slice(u8.byteOffset,u8.byteOffset+n));
+var fr=n/4,b=ac.createBuffer(2,fr,48000),L=b.getChannelData(0),R=b.getChannelData(1),i;
+for(i=0;i<fr;i++){L[i]=s[2*i]/32768;R[i]=s[2*i+1]/32768}
+var t=ac.currentTime;
+if(nextT<t+0.02){nextT=t+0.12}
+if(nextT-t>0.6){return}
+var src=ac.createBufferSource();src.buffer=b;src.connect(ac.destination);src.start(nextT);nextT+=b.duration}
+function aRead(rd,id){rd.read().then(function(x){if(x.done||!aOn||id!==aId){if(id===aId&&aOn){aStop('انقطع الصوت')}return}aFeed(x.value);aRead(rd,id)}).catch(function(){if(id===aId){aStop('انقطع الصوت')}})}
+q('ba').onclick=function(){
+if(aOn){aStop();return}
+if(!AC||!window.fetch){msg('المتصفح ده مش بيدعم تشغيل الصوت');return}
+try{if(!ac){try{ac=new AC({sampleRate:48000})}catch(x){ac=new AC()}}ac.resume()}catch(x){msg('المتصفح ده مش بيدعم تشغيل الصوت');return}
+var id=++aId;aOn=true;nextT=0;q('ba').className='on';q('ba').textContent='الصوت: شغال';
+fetch('/audio',{credentials:'same-origin'}).then(function(r){
+if(r.status!==200){aStop('الصوت مش متاح: محتاج أندرويد 10+ وإذن الميكروفون للتطبيق');return}
+if(!r.body||!r.body.getReader){aStop('المتصفح ده مش بيدعم بث الصوت');return}
+aRead(r.body.getReader(),id)}).catch(function(){aStop('تعذر تشغيل الصوت')})};
 var lt=0,PT='mouse';
 function lpCancel(){if(lt){clearTimeout(lt);lt=0}}
 var lh=null;
@@ -262,6 +297,8 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
     private var server: ServerSocket? = null
     private var redirect: ServerSocket? = null
     private var sslCtx: SSLContext? = null
+    private var audioRec: AudioRecord? = null
+    private val audioClients = CopyOnWriteArrayList<LinkedBlockingQueue<ByteArray>>()
     private var ht: HandlerThread? = null
     private var handler: Handler? = null
     private var dm: DisplayManager? = null
@@ -324,6 +361,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             dm?.registerDisplayListener(listener, handler)
             startServer()
+            startAudio(p)
             acquireLocks()
             running = true
             err = ""
@@ -487,41 +525,105 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         return ctx
     }
 
-    private fun startServer() {
-        val ctx = tlsContext()
-        sslCtx = ctx
-        if (Build.VERSION.SDK_INT >= 24) {
-            // نفس البورت بيستقبل HTTPS ولو حد كتب http:// بالغلط بيتحوّل لـ https:// تلقائيًا
-            val ss = ServerSocket()
-            ss.reuseAddress = true
-            ss.bind(InetSocketAddress(TLS_PORT))
-            server = ss
+    /** التقاط صوت الجهاز (أندرويد 10+ وإذن الميكروفون) وبثه PCM 16-bit ستيريو 48kHz. */
+    @TargetApi(29)
+    private fun startAudio(p: MediaProjection) {
+        audioOn = false
+        if (Build.VERSION.SDK_INT < 29) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val cfg = AudioPlaybackCaptureConfiguration.Builder(p)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(48000)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+            val min = AudioRecord.getMinBufferSize(
+                48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            val rec = AudioRecord.Builder()
+                .setAudioPlaybackCaptureConfig(cfg)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(maxOf(min, 3840) * 4)
+                .build()
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return
+            }
+            rec.startRecording()
+            audioRec = rec
+            audioOn = true
             thread(isDaemon = true) {
-                while (!ss.isClosed) {
-                    try {
-                        val s = ss.accept()
-                        thread(isDaemon = true) { handleMixed(s, ctx) }
-                    } catch (e: Exception) {
-                        break
+                val buf = ByteArray(3840) // 20ms
+                while (audioOn && alive) {
+                    val n = try { rec.read(buf, 0, buf.size) } catch (e: Exception) { -1 }
+                    if (n < 0) break
+                    if (n == 0) continue
+                    val chunk = buf.copyOf(n)
+                    for (q in audioClients) {
+                        if (!q.offer(chunk)) {
+                            q.poll()
+                            q.offer(chunk)
+                        }
                     }
                 }
             }
-        } else {
-            val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
-            ss.reuseAddress = true
-            val want = listOf("TLSv1.3", "TLSv1.2")
-            val have = ss.supportedProtocols.toSet()
-            ss.enabledProtocols = want.filter { it in have }.toTypedArray()
-            ss.bind(InetSocketAddress(TLS_PORT))
-            server = ss
-            thread(isDaemon = true) {
-                while (!ss.isClosed) {
-                    try {
-                        val s = ss.accept()
-                        thread(isDaemon = true) { handle(s) }
-                    } catch (e: Exception) {
-                        break
-                    }
+        } catch (e: Exception) {
+            audioOn = false
+        }
+    }
+
+    private fun audioStream(os: BufferedOutputStream) {
+        if (!audioOn) {
+            val b = "noaudio".toByteArray()
+            os.write(
+                ("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: " + b.size +
+                    "\r\nConnection: close\r\n\r\n").toByteArray()
+            )
+            os.write(b)
+            os.flush()
+            return
+        }
+        val q = LinkedBlockingQueue<ByteArray>(25) // ~0.5 ثانية بحد أقصى عشان التأخير ميزيدش
+        audioClients.add(q)
+        try {
+            os.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+                    "Cache-Control: no-cache, no-store\r\nConnection: close\r\n\r\n").toByteArray()
+            )
+            os.flush()
+            while (alive && audioOn) {
+                val c = q.poll(1, TimeUnit.SECONDS) ?: continue
+                os.write(c)
+                os.flush()
+            }
+        } catch (e: Exception) {
+        } finally {
+            audioClients.remove(q)
+        }
+    }
+
+    private fun startServer() {
+        val ctx = tlsContext()
+        sslCtx = ctx
+        val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
+        ss.reuseAddress = true
+        val want = listOf("TLSv1.3", "TLSv1.2")
+        val have = ss.supportedProtocols.toSet()
+        ss.enabledProtocols = want.filter { it in have }.toTypedArray()
+        ss.bind(InetSocketAddress(TLS_PORT))
+        server = ss
+        thread(isDaemon = true) {
+            while (!ss.isClosed) {
+                try {
+                    val s = ss.accept()
+                    thread(isDaemon = true) { handle(s) }
+                } catch (e: Exception) {
+                    break
                 }
             }
         }
@@ -542,32 +644,6 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                 }
             }
         } catch (e: Exception) {
-        }
-    }
-
-    /** بيبص على أول بايت: 0x16 = TLS (HTTPS)، غير كده = HTTP عادي فبنحوّله لـ HTTPS. */
-    @TargetApi(24)
-    private fun handleMixed(s: Socket, ctx: SSLContext) {
-        try {
-            s.soTimeout = 10000
-            val pin = PushbackInputStream(s.getInputStream(), 1)
-            val b = pin.read()
-            if (b < 0) {
-                s.close()
-                return
-            }
-            pin.unread(b)
-            if (b == 0x16) {
-                val ssl = ctx.socketFactory.createSocket(s, pin, true) as SSLSocket
-                ssl.useClientMode = false
-                val have = ssl.supportedProtocols.toSet()
-                ssl.enabledProtocols = listOf("TLSv1.3", "TLSv1.2").filter { it in have }.toTypedArray()
-                handle(ssl)
-            } else {
-                redirectToHttps(s, pin)
-            }
-        } catch (e: Exception) {
-            try { s.close() } catch (x: Exception) {}
         }
     }
 
@@ -623,6 +699,8 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             s.soTimeout = 0
             if (path.startsWith("/stream")) {
                 stream(os)
+            } else if (path.startsWith("/audio")) {
+                audioStream(os)
             } else if (path.startsWith("/ctl")) {
                 control(os, path)
             } else {
@@ -817,6 +895,10 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
     override fun onDestroy() {
         alive = false
         running = false
+        audioOn = false
+        try { audioRec?.stop() } catch (e: Exception) {}
+        try { audioRec?.release() } catch (e: Exception) {}
+        audioRec = null
         try { dm?.unregisterDisplayListener(listener) } catch (e: Exception) {}
         try { server?.close() } catch (e: Exception) {}
         try { redirect?.close() } catch (e: Exception) {}
