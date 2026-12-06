@@ -7,6 +7,17 @@ import 'config.dart';
 
 void main() => runApp(const App());
 
+/// المميزات الجديدة اللي بتظهر في التطبيق (وفي ملف WHATS_NEW.txt للنسخ على رسالة الـ commit)
+const List<String> kWhatsNew = [
+  'وضع الكاست التفاعلي: شاشة التاب كاملة على التلفزيون بالصوت، وتتحكم فيها بكيبورد وماوس التلفزيون مباشرة',
+  'من غير PIN في وضع الكاست: اليوزر والباسورد بس، والتحكم بيشتغل أول كليك أو أي زر',
+  'عنوان مختصر للوضع الجديد: اكتب /cast في آخر العنوان، أو فعّل المفتاح من التطبيق عشان يبقى هو الصفحة الأساسية',
+  'حل مشكلة "الخادم غير موجود": السيرفر بقى ما بيقفش لو حصل خطأ في اتصال واحد، ورسالة واضحة بتظهر لو الخدمة ماشتغلتش أو البورت مشغول',
+  'عرض عنوان الجهاز على الشبكة قبل ما تبدأ، وكل العناوين المتاحة (واي فاي / هوت سبوت) لو الأول مفتحش',
+  'نصايح تلقائية لو مفيش تلفزيون متصل (نفس الراوتر، http://، عزل الأجهزة)',
+  'التوقيع اتحافظ عليه: التحديث بيتثبت فوق النسخة القديمة من غير ما تمسحها',
+];
+
 class App extends StatelessWidget {
   const App({super.key});
 
@@ -58,6 +69,8 @@ class _HomeState extends State<Home> {
   bool audioOn = false;
   bool httpPref = false;
   bool httpRun = false;
+  bool castPref = false;
+  List<String> ips = [];
   String err = '';
   String pin = '';
   bool ctlOn = false;
@@ -97,6 +110,7 @@ class _HomeState extends State<Home> {
       passCtl.text = p;
       credsSaved = u.isNotEmpty && p.length >= 6;
       httpPref = c?['http'] == true;
+      castPref = c?['cast'] == true;
     } catch (_) {}
   }
 
@@ -410,6 +424,8 @@ class _HomeState extends State<Home> {
         fp = (m['fp'] as String?) ?? '';
         audioOn = m['audio'] == true;
         httpRun = m['http'] == true;
+        castPref = m['cast'] == true;
+        ips = ((m['ips'] as List?) ?? []).map((e) => '$e').toList();
         err = (m['err'] as String?) ?? '';
         pin = (m['pin'] as String?) ?? '';
         ctlOn = m['control'] == true;
@@ -432,7 +448,11 @@ class _HomeState extends State<Home> {
     }
     await Future.delayed(const Duration(milliseconds: 700));
     await refresh();
-    if (!running && err.isNotEmpty) snack('تعذر تشغيل HTTPS: $err');
+    if (!running) {
+      snack(err.isNotEmpty
+          ? 'الخدمة ماشتغلتش: $err'
+          : 'الخدمة ماشتغلتش. وافق على تسجيل الشاشة واتأكد إن التطبيق مش مقيّد من توفير البطارية، وجرب تاني');
+    }
     if (mounted) setState(() => busy = false);
   }
 
@@ -483,6 +503,8 @@ class _HomeState extends State<Home> {
     final url = ip == null
         ? null
         : (httpRun ? 'http://$ip:8080' : 'https://$ip:$port');
+    final castUrl = url == null ? null : '$url/cast';
+    final otherIps = ips.where((e) => e != ip).toList();
 
     final Widget browserBody = running
         ? Column(
@@ -517,6 +539,36 @@ class _HomeState extends State<Home> {
                   ),
                 ]),
               ),
+              const SizedBox(height: 8),
+              const Text('وضع الكاست التفاعلي (ملء شاشة + صوت + كيبورد وماوس، من غير PIN):'),
+              const SizedBox(height: 6),
+              Row(children: [
+                Expanded(
+                  child: SelectableText(castUrl ?? '',
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(
+                          fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.copy),
+                  onPressed: castUrl == null
+                      ? null
+                      : () {
+                          Clipboard.setData(ClipboardData(text: castUrl));
+                          snack('تم نسخ عنوان وضع الكاست');
+                        },
+                ),
+              ]),
+              if (otherIps.isNotEmpty)
+                Text(
+                    'لو العنوان مفتحش جرب عنوان تاني للجهاز: ${otherIps.join('، ')}',
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(color: Colors.white.withAlpha(170))),
+              if (clients == 0)
+                Text(
+                    'لسه مفيش تلفزيون متصل. اتأكد إن التلفزيون على نفس الواي فاي (نفس الراوتر) '
+                    'وإن العنوان مكتوب بـ http:// وبعده البورت، ومفيش "عزل الأجهزة" مفعّل في الراوتر.',
+                    style: TextStyle(color: Colors.orange.shade200)),
               const SizedBox(height: 8),
               if (httpRun) ...[
                 Text(
@@ -586,11 +638,14 @@ class _HomeState extends State<Home> {
                   '2) اضغط ابدأ ووافق على تسجيل الشاشة.\n'
                   '3) افتح متصفح التلفزيون واكتب العنوان (https)، ووافق على تحذير الشهادة مرة، وادخل اليوزر والباسورد اللي حطيتهم تحت.\n\n'
                   'العرض بيشتغل على الشبكة المحلية بس، ومش محتاج إنترنت.'),
-              if (ip == null) ...[
-                const SizedBox(height: 10),
+              const SizedBox(height: 10),
+              if (ip == null)
                 Text('مش متصل بواي فاي حاليًا',
-                    style: TextStyle(color: Colors.orange.shade300)),
-              ],
+                    style: TextStyle(color: Colors.orange.shade300))
+              else
+                Text('عنوان الجهاز على الشبكة: ${ips.isEmpty ? ip : ips.join('، ')}',
+                    textDirection: TextDirection.ltr,
+                    style: TextStyle(color: Colors.white.withAlpha(190))),
               const SizedBox(height: 14),
               TextField(
                 controller: userCtl,
@@ -640,6 +695,22 @@ class _HomeState extends State<Home> {
                         } catch (_) {}
                       },
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('وضع الكاست التفاعلي (جديد)'),
+                subtitle: const Text(
+                    'التلفزيون يفتح العنوان فيعرض الشاشة كاملة بالصوت ويتحكم فيها كيبورد وماوس '
+                    'التلفزيون مباشرة، من غير ما تكتب PIN. (متاح برضه على العنوان/cast)'),
+                value: castPref,
+                onChanged: busy
+                    ? null
+                    : (v) async {
+                        setState(() => castPref = v);
+                        try {
+                          await ch.invokeMethod('setCast', {'on': v});
+                        } catch (_) {}
+                      },
+              ),
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: busy ? null : start,
@@ -683,7 +754,11 @@ class _HomeState extends State<Home> {
             '2) في متصفح التلفزيون اضغط ☰ واكتب الـ PIN واضغط "تفعيل التحكم".\n'
             '3) كليك = لمسة، اسحب = سحب، عجلة الماوس = تمرير.\n'
             '4) كليك يمين = قايمة الخيارات. اضغط مطولًا (حوالي ثانية) من غير ما تحرك، وبعدين اسحب في نفس الحركة لنقل الأيقونات والتحديد.\n'
-            '5) الرجوع من الزر اللي في القايمة أو زر الماوس الجانبي.'),
+            '5) الرجوع من الزر اللي في القايمة أو زر الماوس الجانبي.\n\n'
+            'وضع الكاست التفاعلي: في متصفح التلفزيون اضغط ☰ ثم "وضع الكاست" واكتب الـ PIN، '
+            'أو افتح العنوان وزوّد في آخره #cast. هيشغّل ملء الشاشة والصوت والتحكم مرة واحدة، '
+            'وتتحكم من كيبورد وماوس التلفزيون: Esc أو F1 رجوع، F2 الرئيسية، F3 التطبيقات، '
+            'الأسهم وPage Up/Down للتمرير.'),
         const SizedBox(height: 12),
         FilledButton.tonalIcon(
           onPressed: openAccessibility,
@@ -741,6 +816,31 @@ class _HomeState extends State<Home> {
                   icon: const Icon(Icons.settings_cell),
                   label: const Text('فتح إعدادات الكاست'),
                 ),
+              ],
+            ),
+          ),
+          section(
+            Icons.new_releases_outlined,
+            'ما الجديد في التطبيق',
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final f in kWhatsNew)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Icon(Icons.check_circle,
+                              size: 16, color: Colors.greenAccent),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(f)),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),

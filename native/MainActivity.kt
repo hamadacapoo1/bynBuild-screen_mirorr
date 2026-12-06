@@ -50,13 +50,20 @@ class MainActivity : FlutterActivity() {
                             mapOf(
                                 "user" to (sp.getString("u", "") ?: ""),
                                 "pass" to (sp.getString("p", "") ?: ""),
-                                "http" to sp.getBoolean("http", false)
+                                "http" to sp.getBoolean("http", false),
+                                "cast" to sp.getBoolean("cast", false)
                             )
                         )
                     }
                     "setHttp" -> {
                         val on = call.argument<Boolean>("on") ?: false
                         getSharedPreferences("auth", Context.MODE_PRIVATE).edit().putBoolean("http", on).apply()
+                        result.success(true)
+                    }
+                    "setCast" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        getSharedPreferences("auth", Context.MODE_PRIVATE).edit().putBoolean("cast", on).apply()
+                        MirrorService.castHome = on
                         result.success(true)
                     }
                     "setCreds" -> {
@@ -83,6 +90,8 @@ class MainActivity : FlutterActivity() {
                             "pin" to MirrorService.pin,
                             "control" to (RemoteControlService.instance != null),
                             "ip" to localIp(),
+                            "ips" to allIps(),
+                            "cast" to MirrorService.castHome,
                             "port" to MirrorService.TLS_PORT,
                             "fp" to MirrorService.fp,
                             "audio" to MirrorService.audioOn,
@@ -197,6 +206,26 @@ class MainActivity : FlutterActivity() {
         } else {
             super.onActivityResult(requestCode, resultCode, data)
         }
+    }
+
+    /** كل عناوين الشبكة المحلية (واي فاي / هوت سبوت / إيثرنت) عشان تجرب غيرها لو الأول مفتحش. */
+    private fun allIps(): List<String> {
+        val out = ArrayList<String>()
+        try {
+            val en = NetworkInterface.getNetworkInterfaces() ?: return out
+            for (ni in en) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val n = ni.name
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("tun") || n.startsWith("dummy")) continue
+                for (a in ni.inetAddresses) {
+                    if (a is Inet4Address && !a.isLoopbackAddress && a.isSiteLocalAddress) {
+                        out.add(a.hostAddress ?: continue)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return out
     }
 
     private fun localIp(): String? {

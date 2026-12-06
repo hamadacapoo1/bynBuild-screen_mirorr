@@ -101,6 +101,49 @@ class RemoteControlService : AccessibilityService() {
         return true
     }
 
+    private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean =
+        gesture(listOf(floatArrayOf(x1, y1, 0f), floatArrayOf(x2, y2, ms.toFloat())))
+
+    private fun moveCursor(k: String): Boolean {
+        return try {
+            val node = findInput() ?: return false
+            var cur = node.text?.toString() ?: ""
+            if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) cur = ""
+            var e = node.textSelectionEnd
+            if (e < 0 || e > cur.length) e = cur.length
+            val np = when (k) {
+                "l" -> (e - 1).coerceAtLeast(0)
+                "r" -> (e + 1).coerceAtMost(cur.length)
+                "h" -> 0
+                else -> cur.length
+            }
+            val b = Bundle()
+            b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, np)
+            b.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, np)
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, b)
+        } catch (x: Exception) {
+            false
+        }
+    }
+
+    /**
+     * أسهم/Page/Home/End من كيبورد التلفزيون:
+     * جوه خانة كتابة (يمين/شمال/Home/End) بتحرّك المؤشر، وغير كده بتعمل تمرير للشاشة.
+     */
+    fun arrowKey(k: String): Boolean {
+        val horizontal = k == "l" || k == "r" || k == "h" || k == "e"
+        if (horizontal && findInput() != null) return moveCursor(k)
+        return when (k) {
+            "u" -> swipe(0.5f, 0.35f, 0.5f, 0.65f, 220L)
+            "d" -> swipe(0.5f, 0.65f, 0.5f, 0.35f, 220L)
+            "U" -> swipe(0.5f, 0.2f, 0.5f, 0.8f, 260L)
+            "D" -> swipe(0.5f, 0.8f, 0.5f, 0.2f, 260L)
+            "l" -> swipe(0.35f, 0.5f, 0.65f, 0.5f, 220L)
+            "r" -> swipe(0.65f, 0.5f, 0.35f, 0.5f, 220L)
+            else -> true
+        }
+    }
+
     /** ضغطة مطولة (بتفتح القوايم/الخيارات) عند أول نقطة في pts. */
     fun longPress(pts: List<FloatArray>): Boolean {
         if (pts.isEmpty()) return false

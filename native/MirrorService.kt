@@ -91,11 +91,45 @@ class MirrorService : Service() {
         @Volatile
         var httpMode = false
 
+        // الوضع التفاعلي: أول ما التلفزيون يفتح العنوان يتحول لوضع الكاست (ملء شاشة + صوت + تحكم) من غير PIN
+        @Volatile
+        var castHome = false
+
         @Volatile
         var err = ""
 
         @Volatile
         var targetShort = 720
+
+
+        /** بيتضاف لآخر الصفحة في وضع الكاست التفاعلي. @@PIN@@ بيتبدل بالـ PIN بعد ما اليوزر والباسورد يتأكدوا. */
+        const val CAST_SNIPPET = """<script>
+(function(){
+q('pin').value='@@PIN@@';
+document.body.className='cast';
+var ov=document.createElement('div');
+ov.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:30;background:rgba(61,90,254,.85);color:#fff;font-size:26px;text-align:center;padding:16px;cursor:pointer';
+ov.textContent='وضع الكاست التفاعلي: اضغط كليك أو أي زر في الكيبورد للبدء (ملء الشاشة + الصوت + التحكم)';
+document.body.appendChild(ov);
+var started=false;
+function go(){
+if(started)return;started=true;
+var e=document.documentElement;
+try{if(e.requestFullscreen){e.requestFullscreen()}else if(e.webkitRequestFullscreen){e.webkitRequestFullscreen()}}catch(x){}
+try{if(AC&&!ac){try{ac=new AC({sampleRate:48000})}catch(x){ac=new AC()}}if(ac){ac.resume()}}catch(x){}
+call('check','',function(t){
+if(t!=='ok'){started=false;ov.textContent=castErr(t)+' (اضغط تاني للمحاولة)';return}
+ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';
+ov.style.display='none';
+if(!aOn){try{q('ba').onclick()}catch(x){}}
+try{q('kb').focus()}catch(x){}
+},function(){started=false;ov.textContent='انقطع الاتصال بالجهاز (اضغط تاني للمحاولة)'})}
+document.addEventListener('mousedown',go,true);
+document.addEventListener('keydown',go,true);
+document.addEventListener('touchstart',go,true);
+ov.onclick=go;
+})();
+</script>"""
 
         const val PAGE = """<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen</title><style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif;color:#fff}
@@ -112,11 +146,18 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-
 #s{font-size:17px;color:#ffcc80;text-align:center;text-shadow:0 0 3px #000}
 #s:empty{display:none}
 .on{background:rgba(46,125,50,.75)!important}
+#co{display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:20;background:rgba(0,0,0,.85);align-items:center;justify-content:center;flex-direction:column;text-align:center}
+#co div{margin:8px;max-width:560px}
+#co input,#co button{font-size:22px;padding:12px 18px;margin:6px;border-radius:12px;border:0}
+#co button{background:rgba(61,90,254,.8);color:#fff;cursor:pointer}
+#cm{color:#ffcc80;min-height:26px}
+body.cast #t{opacity:.12}
 </style></head><body>
 <img id="v" src="/stream" alt="">
 <input id="kb" autocomplete="off" autocapitalize="off" spellcheck="false" style="position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;padding:0;pointer-events:none">
 <div id="p"><div id="i">
 <input id="pin" type="tel" placeholder="PIN" maxlength="4">
+<button id="bk">وضع الكاست</button>
 <button id="bc">تفعيل التحكم</button>
 <button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button><button id="bn">الإشعارات</button><button id="bt">إعدادات سريعة</button>
 <input id="tx" type="text" placeholder="اكتب نص"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
@@ -127,6 +168,11 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-
 <button id="bf">ملء الشاشة</button>
 <div id="s"></div>
 </div><div id="t"></div></div>
+<div id="co"><div style="font-size:30px;font-weight:bold">وضع الكاست التفاعلي</div>
+<div style="font-size:18px">اكتب الـ PIN الظاهر في التطبيق واضغط ابدأ. هيتفعل: ملء الشاشة + الصوت + التحكم بالكيبورد والماوس.</div>
+<div><input id="cp" type="tel" maxlength="4" placeholder="PIN"><button id="cg">ابدأ</button><button id="cx">إلغاء</button></div>
+<div id="cm"></div>
+<div style="font-size:15px;opacity:.8">الكيبورد: Esc أو F1 = رجوع، F2 = الرئيسية، F3 = التطبيقات، الأسهم وPage Up/Down = تمرير، وباقي الحروف بتتكتب في خانة الكتابة. الماوس: كليك = لمسة، كليك يمين أو ضغط مطول = قايمة الخيارات.</div></div>
 <script>
 var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0,lang='ar',qv=@@Q@@;
 function q(i){return document.getElementById(i)}
@@ -179,12 +225,12 @@ var rv='@@R@@';
 function setR(m){rv=m;q('bo').textContent='الدوران: '+(m==='land'?'أفقي':(m==='port'?'طولي':'تلقائي'))}
 setR(rv);
 q('bo').onclick=function(){var n=(rv==='auto')?'land':((rv==='land')?'port':'auto');call('rot','&v='+n,function(r){if(r==='ok'){setR(n)}else{say(r)}})};
-var kq=[],kb=false;
-function kpush(t,val){var l=kq[kq.length-1];if(t==='c'&&l&&l[0]==='c'){l[1]+=val}else{kq.push([t,val])}kpump()}
+var kq=[],kb=false,KN={ArrowUp:'u',ArrowDown:'d',ArrowLeft:'l',ArrowRight:'r',PageUp:'U',PageDown:'D',Home:'h',End:'e'};
+function kpush(t,val){if(kq.length>30)return;var l=kq[kq.length-1];if(t==='c'&&l&&l[0]==='c'){l[1]+=val}else{kq.push([t,val])}kpump()}
 function kpump(){
 if(kb||!kq.length)return;
 kb=true;
-var it=kq.shift(),a=(it[0]==='c')?'text':it[0],x=(it[0]==='c')?'&v='+encodeURIComponent(it[1]):'';
+var it=kq.shift(),a=(it[0]==='c')?'text':it[0],x=(it[0]==='c'||it[0]==='arrow')?'&v='+encodeURIComponent(it[1]):'';
 call(a,x,function(r){kb=false;if(r==='ok'){msg('')}else{kq=[];if(r==='nofield'){msg('مفيش خانة كتابة مفتوحة على الجهاز، اضغط على الخانة الأول')}else if(r==='fail'){msg('الخانة دي ماقبلتش الكتابة، جرب خانة تانية')}else{say(r)}}kpump()},function(){kb=false;kq=[]})}
 document.addEventListener('keydown',function(e){
 if(!ctl||e.isComposing||e.keyCode===229)return;
@@ -193,6 +239,10 @@ if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.id!=='kb')return;
 if(e.ctrlKey||e.metaKey||e.altKey)return;
 if(e.key==='Backspace'||e.keyCode===8){e.preventDefault();kpush('del','');return}
 if(e.key==='Enter'||e.keyCode===13){e.preventDefault();kpush('enter','');return}
+if(e.key==='Escape'||e.key==='F1'){e.preventDefault();kpush('back','');return}
+if(e.key==='F2'){e.preventDefault();kpush('home','');return}
+if(e.key==='F3'){e.preventDefault();kpush('recents','');return}
+if(KN[e.key]){e.preventDefault();kpush('arrow',KN[e.key]);return}
 var m=mk(e);
 if(m!==null){e.preventDefault();kpush('c',m)}});
 function kbFlush(){var k=q('kb'),t=k.value;k.value='';if(ctl&&t){kpush('c',t)}}
@@ -230,6 +280,26 @@ fetch('/audio',{credentials:'same-origin'}).then(function(r){
 if(r.status!==200){aStop('الصوت مش متاح: محتاج أندرويد 10+ وإذن الميكروفون للتطبيق');return}
 if(!r.body||!r.body.getReader){aStop('المتصفح ده مش بيدعم بث الصوت');return}
 aRead(r.body.getReader(),id)}).catch(function(){aStop('تعذر تشغيل الصوت')})};
+function castErr(r){return r==='badpin'?'رقم الـ PIN غلط':r==='locked'?'محاولات كتير، استنى نص دقيقة':r==='nosvc'?'خدمة التحكم مش مفعلة على الجهاز (فعّلها من إمكانية الوصول)':'الجهاز ماقدرش ينفذ الأمر'}
+function castOpen(){q('cm').textContent='';q('cp').value=q('pin').value;q('co').style.display='flex';try{q('cp').focus()}catch(x){}}
+q('bk').onclick=castOpen;
+q('cx').onclick=function(){q('co').style.display='none'};
+q('cp').onkeydown=function(e){if(e.key==='Enter'){q('cg').onclick()}};
+q('cg').onclick=function(){
+var e=document.documentElement;
+try{if(e.requestFullscreen){e.requestFullscreen()}else if(e.webkitRequestFullscreen){e.webkitRequestFullscreen()}}catch(x){}
+try{if(AC&&!ac){try{ac=new AC({sampleRate:48000})}catch(x){ac=new AC()}}if(ac){ac.resume()}}catch(x){}
+q('pin').value=q('cp').value;
+call('check','',function(t){
+if(t!=='ok'){q('cm').textContent=castErr(t);return}
+ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';
+document.body.className='cast';
+q('co').style.display='none';
+P.classList.remove('o');P.classList.remove('k');
+if(!aOn){try{q('ba').onclick()}catch(x){}}
+try{q('kb').focus()}catch(x){}
+},function(){q('cm').textContent='انقطع الاتصال بالجهاز'})};
+if(location.hash==='#cast'){castOpen()}
 var lt=0,PT='mouse';
 function lpCancel(){if(lt){clearTimeout(lt);lt=0}}
 var lh=null;
@@ -341,6 +411,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         }
         val spAuth = getSharedPreferences("auth", Context.MODE_PRIVATE)
         httpMode = spAuth.getBoolean("http", false)
+        castHome = spAuth.getBoolean("cast", false)
         if (authUser.isEmpty() || authPass.isEmpty()) {
             authUser = spAuth.getString("u", "") ?: ""
             authPass = spAuth.getString("p", "") ?: ""
@@ -636,7 +707,8 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                         val s = ss.accept()
                         thread(isDaemon = true) { handle(s) }
                     } catch (e: Exception) {
-                        break
+                        if (ss.isClosed) break
+                        try { Thread.sleep(100) } catch (x: Exception) {}
                     }
                 }
             }
@@ -657,12 +729,13 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                             thread(isDaemon = true) { redirectToHttps(c) }
                         }
                     } catch (e: Exception) {
-                        break
+                        if (rs.isClosed) break
+                        try { Thread.sleep(100) } catch (x: Exception) {}
                     }
                 }
             }
         } catch (e: Exception) {
-            if (httpMode) throw e
+            if (httpMode) throw IllegalStateException("بورت 8080 مشغول أو مرفوض: " + (e.message ?: ""))
         }
     }
 
@@ -723,7 +796,11 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             } else if (path.startsWith("/ctl")) {
                 control(os, path)
             } else {
-                val body = PAGE.replace("@@Q@@", targetShort.toString()).replace("@@R@@", RemoteControlService.rotMode).toByteArray()
+                var html = PAGE.replace("@@Q@@", targetShort.toString()).replace("@@R@@", RemoteControlService.rotMode)
+                if (castHome || path.startsWith("/cast")) {
+                    html = html.replace("</body>", CAST_SNIPPET.replace("@@PIN@@", pin) + "</body>")
+                }
+                val body = html.toByteArray()
                 os.write(
                     ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
                         body.size + "\r\nConnection: close\r\n\r\n").toByteArray()
@@ -845,6 +922,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             "g" -> svc.gesture(parsePts(q["p"] ?: ""))
             "back", "home", "recents", "notif", "qs" -> svc.act(a)
             "lp" -> svc.longPress(parsePts(q["p"] ?: ""))
+            "arrow" -> svc.arrowKey(q["v"] ?: "")
             "lps" -> svc.holdStart(parsePts(q["p"] ?: ""))
             "lpm" -> svc.holdMove(parsePts(q["p"] ?: ""))
             "lpe" -> svc.holdEnd(parsePts(q["p"] ?: ""))
