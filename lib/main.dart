@@ -32,7 +32,13 @@ class UpdateInfo {
   final String tag;
   final String notes;
   final String apkUrl;
-  UpdateInfo(this.build, this.tag, this.notes, this.apkUrl);
+  final String date;
+  final int size;
+  UpdateInfo(this.build, this.tag, this.notes, this.apkUrl,
+      {this.date = '', this.size = 0});
+
+  /// نفس رقم الإصدار اللي بيتعمله build في GitHub Actions (1.0.<رقم البناء>)
+  String get versionName => '1.0.$build';
 }
 
 class Home extends StatefulWidget {
@@ -150,15 +156,20 @@ class _HomeState extends State<Home> {
       final m = RegExp(r'(\d+)\s*$').firstMatch(tag);
       final build = int.tryParse(m?.group(1) ?? '') ?? 0;
       String? url;
+      var size = 0;
       for (final a in (j['assets'] as List? ?? [])) {
         final n = (a['name'] ?? '') as String;
         if (n.endsWith('.apk')) {
           url = a['browser_download_url'] as String?;
+          size = (a['size'] as num?)?.toInt() ?? 0;
           break;
         }
       }
       if (url == null) return null;
-      return UpdateInfo(build, tag, ((j['body'] ?? '') as String).trim(), url);
+      final pub = ((j['published_at'] ?? '') as String);
+      final date = pub.length >= 10 ? pub.substring(0, 10) : '';
+      return UpdateInfo(build, tag, ((j['body'] ?? '') as String).trim(), url,
+          date: date, size: size);
     } finally {
       c.close();
     }
@@ -219,14 +230,90 @@ class _HomeState extends State<Home> {
     showUpdateDialog(info!);
   }
 
+  Widget infoRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(children: [
+        Icon(icon, size: 18, color: Colors.white70),
+        const SizedBox(width: 8),
+        Text('$label: '),
+        Flexible(
+          child: Text(value,
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ),
+      ]),
+    );
+  }
+
   void showUpdateDialog(UpdateInfo u) {
+    // كل سطر في وصف الإصدار (رسالة الـ commit) بيتعرض كميزة منفصلة
+    final feats = u.notes
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.trim().replaceFirst(RegExp(r'^([-*•]+|\d+[.)])\s*'), ''))
+        .where((l) => l.isNotEmpty)
+        .toList();
+    final mb = u.size > 0 ? '${(u.size / 1048576).toStringAsFixed(1)} MB' : '';
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('تحديث جديد متاح'),
+        title: Row(children: const [
+          Icon(Icons.system_update),
+          SizedBox(width: 10),
+          Expanded(child: Text('تحديث جديد متاح')),
+        ]),
         content: SingleChildScrollView(
-          child: Text(
-              'الإصدار ${u.build}${u.notes.isEmpty ? '' : '\n\n${u.notes}'}'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.black26,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    infoRow(Icons.new_releases_outlined, 'الإصدار الجديد',
+                        u.versionName),
+                    if (curName.isNotEmpty)
+                      infoRow(Icons.phone_android, 'إصدارك الحالي', curName),
+                    if (u.date.isNotEmpty)
+                      infoRow(Icons.event, 'تاريخ الإصدار', u.date),
+                    if (mb.isNotEmpty)
+                      infoRow(Icons.download, 'حجم التحديث', mb),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              const Text('المميزات الجديدة',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              if (feats.isEmpty)
+                Text('مفيش تفاصيل منشورة للإصدار ده.',
+                    style: TextStyle(color: Colors.white.withAlpha(150)))
+              else
+                for (final f in feats)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Icon(Icons.check_circle,
+                              size: 16, color: Colors.greenAccent),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(child: Text(f)),
+                      ],
+                    ),
+                  ),
+            ],
+          ),
         ),
         actions: [
           TextButton(
@@ -422,6 +509,11 @@ class _HomeState extends State<Home> {
                   ),
                 ]),
               ),
+              const SizedBox(height: 8),
+              Text(
+                  'لازم تكتب العنوان بالبورت (${port}). ولو كتبت $ip:8080 أو http:// '
+                  'هيتحوّل لـ HTTPS لوحده.',
+                  style: TextStyle(color: Colors.amber.shade200)),
               const SizedBox(height: 8),
               Text(
                   'الاتصال مشفّر HTTPS بشهادة ذاتية: أول مرة المتصفح هيحذّرك، '

@@ -22,6 +22,7 @@ import android.os.HandlerThread
 import android.net.wifi.WifiManager
 import android.os.IBinder
 import android.os.PowerManager
+import android.annotation.TargetApi
 import android.util.Base64
 import java.security.MessageDigest
 import android.util.DisplayMetrics
@@ -42,6 +43,9 @@ import java.util.Date
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import java.io.InputStream
+import java.io.PushbackInputStream
 import javax.security.auth.x500.X500Principal
 import java.security.SecureRandom
 import java.net.Socket
@@ -257,6 +261,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
     private var reader: ImageReader? = null
     private var server: ServerSocket? = null
     private var redirect: ServerSocket? = null
+    private var sslCtx: SSLContext? = null
     private var ht: HandlerThread? = null
     private var handler: Handler? = null
     private var dm: DisplayManager? = null
@@ -484,20 +489,39 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
 
     private fun startServer() {
         val ctx = tlsContext()
-        val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
-        ss.reuseAddress = true
-        val want = listOf("TLSv1.3", "TLSv1.2")
-        val have = ss.supportedProtocols.toSet()
-        ss.enabledProtocols = want.filter { it in have }.toTypedArray()
-        ss.bind(InetSocketAddress(TLS_PORT))
-        server = ss
-        thread(isDaemon = true) {
-            while (!ss.isClosed) {
-                try {
-                    val s = ss.accept()
-                    thread(isDaemon = true) { handle(s) }
-                } catch (e: Exception) {
-                    break
+        sslCtx = ctx
+        if (Build.VERSION.SDK_INT >= 24) {
+            // نفس البورت بيستقبل HTTPS ولو حد كتب http:// بالغلط بيتحوّل لـ https:// تلقائيًا
+            val ss = ServerSocket()
+            ss.reuseAddress = true
+            ss.bind(InetSocketAddress(TLS_PORT))
+            server = ss
+            thread(isDaemon = true) {
+                while (!ss.isClosed) {
+                    try {
+                        val s = ss.accept()
+                        thread(isDaemon = true) { handleMixed(s, ctx) }
+                    } catch (e: Exception) {
+                        break
+                    }
+                }
+            }
+        } else {
+            val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
+            ss.reuseAddress = true
+            val want = listOf("TLSv1.3", "TLSv1.2")
+            val have = ss.supportedProtocols.toSet()
+            ss.enabledProtocols = want.filter { it in have }.toTypedArray()
+            ss.bind(InetSocketAddress(TLS_PORT))
+            server = ss
+            thread(isDaemon = true) {
+                while (!ss.isClosed) {
+                    try {
+                        val s = ss.accept()
+                        thread(isDaemon = true) { handle(s) }
+                    } catch (e: Exception) {
+                        break
+                    }
                 }
             }
         }
@@ -521,10 +545,36 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         }
     }
 
-    private fun redirectToHttps(c: Socket) {
+    /** بيبص على أول بايت: 0x16 = TLS (HTTPS)، غير كده = HTTP عادي فبنحوّله لـ HTTPS. */
+    @TargetApi(24)
+    private fun handleMixed(s: Socket, ctx: SSLContext) {
+        try {
+            s.soTimeout = 10000
+            val pin = PushbackInputStream(s.getInputStream(), 1)
+            val b = pin.read()
+            if (b < 0) {
+                s.close()
+                return
+            }
+            pin.unread(b)
+            if (b == 0x16) {
+                val ssl = ctx.socketFactory.createSocket(s, pin, true) as SSLSocket
+                ssl.useClientMode = false
+                val have = ssl.supportedProtocols.toSet()
+                ssl.enabledProtocols = listOf("TLSv1.3", "TLSv1.2").filter { it in have }.toTypedArray()
+                handle(ssl)
+            } else {
+                redirectToHttps(s, pin)
+            }
+        } catch (e: Exception) {
+            try { s.close() } catch (x: Exception) {}
+        }
+    }
+
+    private fun redirectToHttps(c: Socket, src: InputStream? = null) {
         try {
             c.soTimeout = 5000
-            val ins = c.getInputStream().bufferedReader()
+            val ins = (src ?: c.getInputStream()).bufferedReader()
             ins.readLine() ?: return
             var host = ""
             while (true) {
