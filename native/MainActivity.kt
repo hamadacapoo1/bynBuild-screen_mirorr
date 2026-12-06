@@ -46,6 +46,8 @@ class MainActivity : FlutterActivity() {
                         mapOf(
                             "running" to MirrorService.running,
                             "clients" to MirrorService.clients.get(),
+                            "pin" to MirrorService.pin,
+                            "control" to (RemoteControlService.instance != null),
                             "ip" to localIp(),
                             "port" to MirrorService.PORT
                         )
@@ -97,6 +99,25 @@ class MainActivity : FlutterActivity() {
                             }
                         } catch (e: Exception) {
                             result.error("INSTALL", e.message, null)
+                        }
+                    }
+                    "openAccessibility" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "openAppInfo" -> {
+                        try {
+                            startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
                         }
                     }
                     else -> result.notImplemented()

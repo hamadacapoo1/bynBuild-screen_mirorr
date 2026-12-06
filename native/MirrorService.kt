@@ -27,6 +27,8 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.URLDecoder
+import java.security.SecureRandom
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -38,9 +40,89 @@ class MirrorService : Service() {
         @Volatile
         var running = false
         val clients = AtomicInteger(0)
+
+        @Volatile
+        var pin = ""
         const val PORT = 8080
 
-        const val PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}img{width:100vw;height:100vh;object-fit:contain;display:block}</style></head><body><img id="v" src="/stream"><script>var v=document.getElementById('v');v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};document.onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}}</script></body></html>"""
+        const val PAGE = """<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen</title><style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif;color:#fff}
+#v{width:100vw;height:100vh;object-fit:contain;display:block;touch-action:none;user-select:none;-webkit-user-select:none}
+#m{position:fixed;top:8px;right:8px;z-index:9;width:40px;height:40px;border-radius:20px;border:0;background:rgba(40,40,40,.85);color:#fff;font-size:20px;cursor:pointer}
+#p{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:8;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;background:rgba(20,20,20,.88);padding:8px 12px;border-radius:12px;max-width:80vw}
+#p button,#p input{font-size:15px;padding:8px 12px;border-radius:8px;border:0}
+#p button{background:#3d5afe;color:#fff;cursor:pointer}
+#p input{background:#eee;color:#000;width:90px}
+#s{font-size:14px;color:#ffcc80;width:100%;text-align:center}
+.on{background:#2e7d32!important}
+</style></head><body>
+<img id="v" src="/stream" alt="">
+<button id="m" title="القائمة">&#9776;</button>
+<div id="p">
+<input id="pin" type="tel" placeholder="PIN" maxlength="4">
+<button id="bc">تفعيل التحكم</button>
+<button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button>
+<input id="tx" type="text" placeholder="اكتب نص" style="width:150px"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
+<button id="bf">ملء الشاشة</button>
+<div id="s"></div>
+</div>
+<script>
+var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0;
+function q(i){return document.getElementById(i)}
+function msg(t){S.textContent=t||''}
+function say(r){if(r==='ok'){msg('');return}msg(r==='badpin'?'رقم الـ PIN غلط':r==='locked'?'محاولات كتير، استنى نص دقيقة':r==='nosvc'?'خدمة التحكم مش مفعلة على الجهاز':'الجهاز ماقدرش ينفذ الأمر')}
+function call(a,extra,cb){
+fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز')})}
+v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};
+v.ondragstart=function(){return false};
+q('m').onclick=function(){P.style.display=(P.style.display==='none')?'flex':'none'};
+q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';msg('')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
+q('bb').onclick=function(){call('back')};
+q('bh').onclick=function(){call('home')};
+q('br').onclick=function(){call('recents')};
+q('bd').onclick=function(){call('del')};
+function sendText(){var t=q('tx').value;if(!t)return;call('text','&v='+encodeURIComponent(t),function(r){if(r==='ok'){q('tx').value='';msg('')}else{say(r)}})}
+q('bs').onclick=sendText;
+q('tx').onkeydown=function(e){if(e.key==='Enter')sendText()};
+q('bf').onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}};
+function map(e){
+var r=v.getBoundingClientRect(),nw=v.naturalWidth,nh=v.naturalHeight;
+if(!nw||!nh)return null;
+var s=Math.min(r.width/nw,r.height/nh),w=nw*s,h=nh*s,ox=r.left+(r.width-w)/2,oy=r.top+(r.height-h)/2;
+var x=(e.clientX-ox)/w,y=(e.clientY-oy)/h;
+if(x<0||x>1||y<0||y>1)return null;
+return [x,y]}
+function send(pts){
+if(pts.length>60){var st=Math.ceil(pts.length/60),o=[];for(var i=0;i<pts.length;i+=st){o.push(pts[i])}o.push(pts[pts.length-1]);pts=o}
+var s=pts.map(function(a){return a[0].toFixed(4)+','+a[1].toFixed(4)+','+Math.round(a[2])}).join(';');
+call('g','&p='+encodeURIComponent(s))}
+v.onpointerdown=function(e){
+if(!ctl)return;
+var p=map(e);if(!p)return;
+g={t0:Date.now(),pts:[[p[0],p[1],0]],last:0};
+try{v.setPointerCapture(e.pointerId)}catch(x){}
+e.preventDefault()};
+v.onpointermove=function(e){
+if(!g)return;
+var p=map(e);if(!p)return;
+var t=Date.now()-g.t0;
+if(t-g.last<40)return;
+g.last=t;g.pts.push([p[0],p[1],t])};
+v.onpointerup=function(e){
+if(!g)return;
+var p=map(e),t=Date.now()-g.t0;
+if(p){g.pts.push([p[0],p[1],t])}else{var l=g.pts[g.pts.length-1];g.pts.push([l[0],l[1],t])}
+var pts=g.pts;g=null;send(pts)};
+v.onpointercancel=function(){g=null};
+v.oncontextmenu=function(e){if(ctl){e.preventDefault();call('back')}};
+v.addEventListener('wheel',function(e){
+if(!ctl)return;
+e.preventDefault();
+var n=Date.now();if(n-lw<350)return;lw=n;
+var p=map(e);if(!p)return;
+var y2=Math.max(0.05,Math.min(0.95,p[1]+(e.deltaY>0?-0.25:0.25)));
+send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
+</script></body></html>"""
     }
 
     private var projection: MediaProjection? = null
@@ -83,6 +165,7 @@ class MirrorService : Service() {
         }
         try {
             alive = true
+            pin = (1000 + SecureRandom().nextInt(9000)).toString()
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val p = mpm.getMediaProjection(code, data)
             projection = p
@@ -216,6 +299,8 @@ class MirrorService : Service() {
             val os = BufferedOutputStream(s.getOutputStream())
             if (path.startsWith("/stream")) {
                 stream(os)
+            } else if (path.startsWith("/ctl")) {
+                control(os, path)
             } else {
                 val body = PAGE.toByteArray()
                 os.write(
@@ -232,6 +317,74 @@ class MirrorService : Service() {
             } catch (e: Exception) {
             }
         }
+    }
+
+    private var fails = 0
+    @Volatile private var lockUntil = 0L
+
+    private fun parseQuery(path: String): Map<String, String> {
+        val i = path.indexOf('?')
+        if (i < 0) return emptyMap()
+        val m = HashMap<String, String>()
+        for (kv in path.substring(i + 1).split("&")) {
+            val j = kv.indexOf('=')
+            if (j <= 0) continue
+            try {
+                m[kv.substring(0, j)] = URLDecoder.decode(kv.substring(j + 1), "UTF-8")
+            } catch (e: Exception) {
+            }
+        }
+        return m
+    }
+
+    private fun parsePts(s: String): List<FloatArray> {
+        val out = ArrayList<FloatArray>()
+        for (part in s.split(";")) {
+            val f = part.split(",")
+            if (f.size < 3) continue
+            val x = f[0].toFloatOrNull()
+            val y = f[1].toFloatOrNull()
+            val t = f[2].toFloatOrNull()
+            if (x != null && y != null && t != null) out.add(floatArrayOf(x, y, t))
+            if (out.size >= 120) break
+        }
+        return out
+    }
+
+    @Synchronized
+    private fun handleControl(q: Map<String, String>): String {
+        val now = System.currentTimeMillis()
+        if (now < lockUntil) return "locked"
+        if (pin.isEmpty() || q["k"] != pin) {
+            fails++
+            if (fails >= 5) {
+                fails = 0
+                lockUntil = now + 30000L
+            }
+            return "badpin"
+        }
+        fails = 0
+        val svc = RemoteControlService.instance ?: return "nosvc"
+        val a = q["a"] ?: ""
+        val ok = when (a) {
+            "check" -> true
+            "g" -> svc.gesture(parsePts(q["p"] ?: ""))
+            "back", "home", "recents" -> svc.act(a)
+            "text" -> svc.typeText(q["v"] ?: "", false)
+            "del" -> svc.typeText("", true)
+            else -> false
+        }
+        return if (ok) "ok" else "fail"
+    }
+
+    private fun control(os: BufferedOutputStream, path: String) {
+        val body = handleControl(parseQuery(path)).toByteArray()
+        os.write(
+            ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nContent-Length: " +
+                body.size + "\r\nConnection: close\r\n\r\n").toByteArray()
+        )
+        os.write(body)
+        os.flush()
     }
 
     private fun stream(os: BufferedOutputStream) {
@@ -281,6 +434,7 @@ class MirrorService : Service() {
         projection = null
         latest = null
         clients.set(0)
+        pin = ""
         super.onDestroy()
     }
 }

@@ -48,6 +48,8 @@ class _HomeState extends State<Home> {
   bool busy = false;
   int clients = 0;
   int port = 8080;
+  String pin = '';
+  bool ctlOn = false;
   String? ip;
   Timer? timer;
   int curBuild = 0;
@@ -237,6 +239,22 @@ class _HomeState extends State<Home> {
     }
   }
 
+  Future<void> openAccessibility() async {
+    try {
+      await ch.invokeMethod('openAccessibility');
+    } catch (_) {
+      snack('مقدرتش أفتح إعدادات إمكانية الوصول');
+    }
+  }
+
+  Future<void> openAppInfo() async {
+    try {
+      await ch.invokeMethod('openAppInfo');
+    } catch (_) {
+      snack('مقدرتش أفتح معلومات التطبيق');
+    }
+  }
+
   void snack(String t) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -252,6 +270,8 @@ class _HomeState extends State<Home> {
         clients = (m['clients'] as int?) ?? 0;
         ip = m['ip'] as String?;
         port = (m['port'] as int?) ?? 8080;
+        pin = (m['pin'] as String?) ?? '';
+        ctlOn = m['control'] == true;
       });
     } catch (_) {}
   }
@@ -389,6 +409,53 @@ class _HomeState extends State<Home> {
             ],
           );
 
+    final Widget controlBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(children: [
+          Icon(ctlOn ? Icons.check_circle : Icons.cancel_outlined,
+              color: ctlOn ? Colors.greenAccent : Colors.orange.shade300),
+          const SizedBox(width: 8),
+          Expanded(
+              child: Text(
+                  ctlOn ? 'خدمة التحكم شغالة' : 'خدمة التحكم مش مفعلة')),
+        ]),
+        if (running && pin.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(children: [
+              const Text('رقم التحكم (PIN): '),
+              SelectableText(pin,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(
+                      fontSize: 24, fontWeight: FontWeight.bold)),
+            ]),
+          ),
+        ],
+        const SizedBox(height: 10),
+        const Text(
+            '1) فعّل خدمة "عرض الشاشة - التحكم" من إمكانية الوصول.\n'
+            '2) في متصفح التلفزيون اضغط ☰ واكتب الـ PIN واضغط "تفعيل التحكم".\n'
+            '3) كليك = لمسة، اسحب = سحب، عجلة الماوس = تمرير، كليك يمين = رجوع.'),
+        const SizedBox(height: 12),
+        FilledButton.tonalIcon(
+          onPressed: openAccessibility,
+          icon: const Icon(Icons.accessibility_new),
+          label: const Text('فتح إعدادات إمكانية الوصول'),
+        ),
+        TextButton(
+          onPressed: openAppInfo,
+          child: const Text(
+              'لو الخيار رمادي: افتح معلومات التطبيق واسمح بالإعدادات المقيدة'),
+        ),
+      ],
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('عرض الشاشة على التلفزيون'),
@@ -417,6 +484,7 @@ class _HomeState extends State<Home> {
         children: [
           section(Icons.cast_connected,
               'العرض عبر المتصفح (يشتغل مع أي تلفزيون)', browserBody),
+          section(Icons.mouse, 'التحكم بالماوس من الشاشة الكبيرة', controlBody),
           section(
             Icons.cast,
             'الكاست المباشر (Smart View / Cast / Miracast)',

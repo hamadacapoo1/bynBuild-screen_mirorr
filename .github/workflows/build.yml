@@ -36,6 +36,9 @@ jobs:
           cp native/*.kt "$DIR/"
           mkdir -p android/app/src/main/res/xml
           cp native/file_paths.xml android/app/src/main/res/xml/file_paths.xml
+          cp native/accessibility_config.xml android/app/src/main/res/xml/accessibility_config.xml
+          mkdir -p android/app/src/main/res/values
+          cp native/ctl_strings.xml android/app/src/main/res/values/ctl_strings.xml
           python3 native/patch_manifest.py
           echo "const String kRepo = '${{ github.repository }}';" > lib/config.dart
           mkdir -p ~/.android
