@@ -9,13 +9,8 @@ void main() => runApp(const App());
 
 /// المميزات الجديدة اللي بتظهر في التطبيق (وفي ملف WHATS_NEW.txt للنسخ على رسالة الـ commit)
 const List<String> kWhatsNew = [
-  'وضع الكاست التفاعلي: شاشة التاب كاملة على التلفزيون بالصوت، وتتحكم فيها بكيبورد وماوس التلفزيون مباشرة',
-  'من غير PIN في وضع الكاست: اليوزر والباسورد بس، والتحكم بيشتغل أول كليك أو أي زر',
-  'عنوان مختصر للوضع الجديد: اكتب /cast في آخر العنوان، أو فعّل المفتاح من التطبيق عشان يبقى هو الصفحة الأساسية',
-  'حل مشكلة "الخادم غير موجود": السيرفر بقى ما بيقفش لو حصل خطأ في اتصال واحد، ورسالة واضحة بتظهر لو الخدمة ماشتغلتش أو البورت مشغول',
-  'عرض عنوان الجهاز على الشبكة قبل ما تبدأ، وكل العناوين المتاحة (واي فاي / هوت سبوت) لو الأول مفتحش',
-  'نصايح تلقائية لو مفيش تلفزيون متصل (نفس الراوتر، http://، عزل الأجهزة)',
-  'التوقيع اتحافظ عليه: التحديث بيتثبت فوق النسخة القديمة من غير ما تمسحها',
+  'مشاركة ملفات الجهاز عبر FTP: شغّل السيرفر وادخل من الكمبيوتر أو أي جهاز على نفس الشبكة',
+  'أيقونة جديدة للبرنامج: شاشة تلفزيون وموجات كاست ومؤشر ماوس، بتناسب فكرة التطبيق',
 ];
 
 class App extends StatelessWidget {
@@ -84,6 +79,14 @@ class _HomeState extends State<Home> {
   final passCtl = TextEditingController();
   bool hidePass = true;
   bool credsSaved = false;
+  bool ftpRun = false;
+  bool ftpBusy = false;
+  bool ftpWrite = true;
+  bool storageOk = false;
+  int ftpClients = 0;
+  int ftpPort = 2121;
+  String ftpErr = '';
+  final ftpPortCtl = TextEditingController(text: '2121');
 
   @override
   void initState() {
@@ -98,6 +101,7 @@ class _HomeState extends State<Home> {
     timer?.cancel();
     userCtl.dispose();
     passCtl.dispose();
+    ftpPortCtl.dispose();
     super.dispose();
   }
 
@@ -111,6 +115,10 @@ class _HomeState extends State<Home> {
       credsSaved = u.isNotEmpty && p.length >= 6;
       httpPref = c?['http'] == true;
       castPref = c?['cast'] == true;
+      final f = await ch.invokeMapMethod<String, dynamic>('getFtpPrefs');
+      ftpWrite = f?['write'] != false;
+      ftpPort = (f?['port'] as int?) ?? 2121;
+      ftpPortCtl.text = '$ftpPort';
     } catch (_) {}
   }
 
@@ -429,6 +437,11 @@ class _HomeState extends State<Home> {
         err = (m['err'] as String?) ?? '';
         pin = (m['pin'] as String?) ?? '';
         ctlOn = m['control'] == true;
+        ftpRun = m['ftp'] == true;
+        ftpClients = (m['ftpClients'] as int?) ?? 0;
+        ftpErr = (m['ftpErr'] as String?) ?? '';
+        storageOk = m['storage'] == true;
+        if (ftpRun) ftpPort = (m['ftpPort'] as int?) ?? ftpPort;
       });
     } catch (_) {}
   }
@@ -470,6 +483,55 @@ class _HomeState extends State<Home> {
       if (ok != true) snack('مقدرتش أفتح إعدادات الكاست على الجهاز ده');
     } catch (_) {
       snack('مقدرتش أفتح إعدادات الكاست على الجهاز ده');
+    }
+  }
+
+  Future<void> startFtp() async {
+    if (ip == null) {
+      snack('مش متصل بواي فاي. اتصل بشبكة أو شغّل الهوت سبوت الأول');
+      return;
+    }
+    final port = int.tryParse(ftpPortCtl.text.trim()) ?? 0;
+    if (port < 1024 || port > 65535) {
+      snack('البورت لازم يكون بين 1024 و 65535');
+      return;
+    }
+    if (!await saveCreds()) return;
+    setState(() => ftpBusy = true);
+    try {
+      await ch.invokeMethod('setFtpPort', {'port': port});
+      final r = await ch.invokeMethod<String>('ftpStart');
+      if (r == 'perm') {
+        snack('اسمح للتطبيق بالوصول لكل الملفات، وبعدين اضغط تشغيل تاني');
+      } else if (r == 'creds') {
+        snack('اكتب اليوزر والباسورد الأول');
+      } else if (r != 'ok') {
+        snack('حصل خطأ: ${r ?? ''}');
+      }
+    } on PlatformException catch (e) {
+      snack('حصل خطأ: ${e.message}');
+    }
+    await Future.delayed(const Duration(milliseconds: 700));
+    await refresh();
+    if (!ftpRun && ftpErr.isNotEmpty) {
+      snack('الـ FTP ماشتغلش: $ftpErr');
+    }
+    if (mounted) setState(() => ftpBusy = false);
+  }
+
+  Future<void> stopFtp() async {
+    try {
+      await ch.invokeMethod('ftpStop');
+    } catch (_) {}
+    await Future.delayed(const Duration(milliseconds: 300));
+    await refresh();
+  }
+
+  Future<void> openStorageAccess() async {
+    try {
+      await ch.invokeMethod('openStorageAccess');
+    } catch (_) {
+      snack('مقدرتش أفتح إعدادات الملفات');
     }
   }
 
@@ -773,6 +835,89 @@ class _HomeState extends State<Home> {
       ],
     );
 
+    final Widget ftpBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (ftpRun) ...[
+          Row(children: [
+            const Icon(Icons.check_circle, color: Colors.greenAccent),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('سيرفر FTP شغال')),
+          ]),
+          const SizedBox(height: 8),
+          SelectableText('ftp://${ip ?? '—'}:$ftpPort',
+              textDirection: TextDirection.ltr,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Text('اليوزر: ${userCtl.text}  (نفس يوزر وباسورد العرض)',
+              style: TextStyle(color: Colors.white.withAlpha(170))),
+          const SizedBox(height: 6),
+          Text('الأجهزة المتصلة: $ftpClients',
+              style: TextStyle(color: Colors.white.withAlpha(170))),
+          const SizedBox(height: 8),
+          Text(
+              'FTP مش مشفّر: اليوزر والباسورد والملفات بتتبعت من غير تشفير. '
+              'استخدمه على شبكتك الخاصة بس.',
+              style: TextStyle(color: Colors.amber.shade200)),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+            onPressed: stopFtp,
+            icon: const Icon(Icons.stop_circle_outlined),
+            label: const Text('إيقاف الـ FTP'),
+          ),
+        ] else ...[
+          const Text(
+              'شغّل سيرفر FTP عشان تفتح ملفات الجهاز من الكمبيوتر أو التلفزيون أو أي جهاز على نفس الشبكة '
+              '(FileZilla، مستكشف الملفات ftp://، أو أي تطبيق FTP).'),
+          const SizedBox(height: 10),
+          if (!storageOk)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(children: [
+                Icon(Icons.warning_amber_rounded, color: Colors.orange.shade300),
+                const SizedBox(width: 8),
+                const Expanded(
+                    child: Text('لازم تسمح للتطبيق بالوصول لكل ملفات الجهاز')),
+                TextButton(
+                    onPressed: openStorageAccess, child: const Text('اسمح')),
+              ]),
+            ),
+          TextField(
+            controller: ftpPortCtl,
+            textDirection: TextDirection.ltr,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: 'البورت',
+              prefixIcon: Icon(Icons.numbers),
+              border: OutlineInputBorder(),
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('السماح بالرفع والتعديل والحذف'),
+            subtitle: const Text('لو قفلته هيبقى قراءة وتحميل فقط'),
+            value: ftpWrite,
+            onChanged: (v) async {
+              setState(() => ftpWrite = v);
+              try {
+                await ch.invokeMethod('setFtpWrite', {'on': v});
+              } catch (_) {}
+            },
+          ),
+          const SizedBox(height: 4),
+          Text('بيستخدم نفس اليوزر والباسورد اللي فوق في قسم العرض.',
+              style: TextStyle(color: Colors.white.withAlpha(150))),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: ftpBusy ? null : startFtp,
+            icon: const Icon(Icons.folder_shared),
+            label: Text(ftpBusy ? 'جاري التشغيل...' : 'تشغيل FTP'),
+          ),
+        ],
+      ],
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('عرض الشاشة على التلفزيون'),
@@ -818,6 +963,11 @@ class _HomeState extends State<Home> {
                 ),
               ],
             ),
+          ),
+          section(
+            Icons.folder_shared_outlined,
+            'مشاركة الملفات عبر FTP',
+            ftpBody,
           ),
           section(
             Icons.new_releases_outlined,

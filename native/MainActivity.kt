@@ -8,6 +8,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -96,7 +97,13 @@ class MainActivity : FlutterActivity() {
                             "fp" to MirrorService.fp,
                             "audio" to MirrorService.audioOn,
                             "http" to MirrorService.httpMode,
-                            "err" to MirrorService.err
+                            "err" to MirrorService.err,
+                            "ftp" to FtpServer.running,
+                            "ftpClients" to FtpServer.clients.get(),
+                            "ftpPort" to FtpServer.port,
+                            "ftpErr" to FtpServer.err,
+                            "ftpWrite" to FtpServer.allowWrite,
+                            "storage" to hasStorageAccess()
                         )
                     )
                     "openCast" -> {
@@ -148,6 +155,65 @@ class MainActivity : FlutterActivity() {
                             result.error("INSTALL", e.message, null)
                         }
                     }
+                    "ftpStart" -> {
+                        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+                        val u = sp.getString("u", "") ?: ""
+                        val p = sp.getString("p", "") ?: ""
+                        if (u.isEmpty() || p.length < 6) {
+                            result.success("creds")
+                        } else if (!hasStorageAccess()) {
+                            askStorageAccess()
+                            result.success("perm")
+                        } else {
+                            val port = sp.getInt("ftpPort", 2121)
+                            FtpServer.user = u
+                            FtpServer.pass = p
+                            FtpServer.port = port
+                            FtpServer.allowWrite = sp.getBoolean("ftpWrite", true)
+                            FtpServer.root = Environment.getExternalStorageDirectory()
+                            FtpServer.err = ""
+                            val i = Intent(this, FtpService::class.java)
+                            try {
+                                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                                result.success("ok")
+                            } catch (e: Exception) {
+                                result.success("error:" + (e.message ?: ""))
+                            }
+                        }
+                    }
+                    "ftpStop" -> {
+                        stopService(Intent(this, FtpService::class.java))
+                        FtpServer.stop()
+                        result.success(true)
+                    }
+                    "setFtpWrite" -> {
+                        val on = call.argument<Boolean>("on") ?: true
+                        getSharedPreferences("auth", Context.MODE_PRIVATE).edit().putBoolean("ftpWrite", on).apply()
+                        FtpServer.allowWrite = on
+                        result.success(true)
+                    }
+                    "setFtpPort" -> {
+                        val port = call.argument<Int>("port") ?: 2121
+                        if (port < 1024 || port > 65535) {
+                            result.error("PORT", "invalid", null)
+                        } else {
+                            getSharedPreferences("auth", Context.MODE_PRIVATE).edit().putInt("ftpPort", port).apply()
+                            result.success(true)
+                        }
+                    }
+                    "getFtpPrefs" -> {
+                        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "port" to sp.getInt("ftpPort", 2121),
+                                "write" to sp.getBoolean("ftpWrite", true)
+                            )
+                        )
+                    }
+                    "openStorageAccess" -> {
+                        askStorageAccess()
+                        result.success(true)
+                    }
                     "openAccessibility" -> {
                         try {
                             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -170,6 +236,34 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun hasStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 30) {
+            Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun askStorageAccess() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                requestPermissions(
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    1003
+                )
+            }
+        } catch (e: Exception) {
+        }
     }
 
     private fun launchProjection() {

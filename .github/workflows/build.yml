@@ -39,6 +39,7 @@ jobs:
           cp native/accessibility_config.xml android/app/src/main/res/xml/accessibility_config.xml
           mkdir -p android/app/src/main/res/values
           cp native/ctl_strings.xml android/app/src/main/res/values/ctl_strings.xml
+          cp -r native/icons/. android/app/src/main/res/
           python3 native/patch_manifest.py
           echo "const String kRepo = '${{ github.repository }}';" > lib/config.dart
           mkdir -p ~/.android
@@ -65,6 +66,6 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: الإصدار ${{ github.run_number }}
-          body: ${{ github.event.head_commit.message }}
+          body_path: WHATS_NEW.txt
           make_latest: true
           files: build/app/outputs/flutter-apk/app-release.apk
