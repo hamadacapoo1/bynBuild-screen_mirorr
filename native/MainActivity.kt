@@ -38,6 +38,28 @@ class MainActivity : FlutterActivity() {
                             result.error("START", e.message, null)
                         }
                     }
+                    "getCreds" -> {
+                        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "user" to (sp.getString("u", "") ?: ""),
+                                "pass" to (sp.getString("p", "") ?: "")
+                            )
+                        )
+                    }
+                    "setCreds" -> {
+                        val u = (call.argument<String>("user") ?: "").trim()
+                        val p = call.argument<String>("pass") ?: ""
+                        if (u.isEmpty() || u.contains(":") || p.length < 6) {
+                            result.error("CREDS", "invalid", null)
+                        } else {
+                            getSharedPreferences("auth", Context.MODE_PRIVATE)
+                                .edit().putString("u", u).putString("p", p).apply()
+                            MirrorService.authUser = u
+                            MirrorService.authPass = p
+                            result.success(true)
+                        }
+                    }
                     "stop" -> {
                         stopService(Intent(this, MirrorService::class.java))
                         result.success(true)
@@ -49,7 +71,9 @@ class MainActivity : FlutterActivity() {
                             "pin" to MirrorService.pin,
                             "control" to (RemoteControlService.instance != null),
                             "ip" to localIp(),
-                            "port" to MirrorService.PORT
+                            "port" to MirrorService.TLS_PORT,
+                            "fp" to MirrorService.fp,
+                            "err" to MirrorService.err
                         )
                     )
                     "openCast" -> {

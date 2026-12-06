@@ -19,7 +19,11 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.PowerManager
+import android.util.Base64
+import java.security.MessageDigest
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
@@ -28,6 +32,17 @@ import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.math.BigInteger
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.cert.X509Certificate
+import java.util.Date
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.security.auth.x500.X500Principal
 import java.security.SecureRandom
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,32 +59,48 @@ class MirrorService : Service() {
 
         @Volatile
         var pin = ""
-        const val PORT = 8080
+
+        // بيانات الدخول للسيرفر (يوزر + باسورد) - بتتحمّل من إعدادات التطبيق
+        @Volatile
+        var authUser = ""
 
         @Volatile
-        var targetShort = 1080
+        var authPass = ""
+        const val PORT = 8080        // بيحوّل تلقائيًا لـ HTTPS (مفيش محتوى بيتقدم عليه)
+        const val TLS_PORT = 8443    // السيرفر الحقيقي (HTTPS)
+        private const val ALIAS = "screencast_tls"
+
+        @Volatile
+        var fp = ""
+
+        @Volatile
+        var err = ""
+
+        @Volatile
+        var targetShort = 720
 
         const val PAGE = """<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen</title><style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif;color:#fff}
 #v{width:100vw;height:100vh;object-fit:contain;display:block;touch-action:none;user-select:none;-webkit-user-select:none}
-#p{position:fixed;left:0;top:50%;transform:translate(-100%,-50%);z-index:8;width:170px;opacity:.6;transition:transform .2s ease,opacity .2s ease}
+#p{position:fixed;left:0;top:50%;transform:translate(-100%,-50%);z-index:8;width:210px;opacity:.6;transition:transform .2s ease,opacity .2s ease}
 #p:hover,#p:focus-within,#p.o,#p.k{transform:translate(0,-50%);opacity:1}
-#i{display:flex;flex-direction:column;gap:6px;align-items:stretch;max-height:96vh;overflow-y:auto;box-sizing:border-box;background:rgba(20,20,20,.18);padding:8px 10px;border-radius:0 12px 12px 0}
-#t{position:absolute;left:100%;top:50%;margin-top:-26px;width:16px;height:52px;background:rgba(61,90,254,.4);border-radius:0 8px 8px 0;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none}
+#i{display:flex;flex-direction:column;gap:6px;align-items:stretch;max-height:96vh;overflow-y:auto;box-sizing:border-box;background:rgba(20,20,20,.18);padding:10px 12px;border-radius:0 14px 14px 0}
+#t{position:absolute;left:100%;top:50%;margin-top:-38px;width:24px;height:76px;background:rgba(61,90,254,.4);border-radius:0 10px 10px 0;color:#fff;font-size:16px;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none}
 #t:before{content:'\25B8'}
 #p:hover #t:before,#p:focus-within #t:before,#p.o #t:before,#p.k #t:before{content:'\25C2'}
-#p button,#p input{font-size:15px;padding:8px 10px;border-radius:8px;border:0;width:100%;box-sizing:border-box}
+#p button,#p input{font-size:19px;padding:10px 12px;border-radius:10px;border:0;width:100%;box-sizing:border-box}
 #p button{background:rgba(61,90,254,.5);color:#fff;cursor:pointer;text-shadow:0 0 3px #000}
 #p input{background:rgba(255,255,255,.55);color:#000}
-#s{font-size:13px;color:#ffcc80;text-align:center;text-shadow:0 0 3px #000}
+#s{font-size:17px;color:#ffcc80;text-align:center;text-shadow:0 0 3px #000}
 #s:empty{display:none}
 .on{background:rgba(46,125,50,.75)!important}
 </style></head><body>
 <img id="v" src="/stream" alt="">
+<input id="kb" autocomplete="off" autocapitalize="off" spellcheck="false" style="position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;border:0;padding:0;pointer-events:none">
 <div id="p"><div id="i">
 <input id="pin" type="tel" placeholder="PIN" maxlength="4">
 <button id="bc">تفعيل التحكم</button>
-<button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button>
+<button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button><button id="bn">الإشعارات</button><button id="bt">إعدادات سريعة</button>
 <input id="tx" type="text" placeholder="اكتب نص"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
 <button id="bq">الجودة</button>
 <button id="bo">الدوران</button>
@@ -87,10 +118,12 @@ function call(a,extra,cb,eb){
 fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز');if(eb){eb()}})}
 v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};
 v.ondragstart=function(){return false};
-q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';msg('اكتب من الكيبورد مباشرة (بعد ما تضغط على خانة الكتابة في الجهاز)')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
+q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';try{q('kb').focus()}catch(x){}v.style.cursor='crosshair';msg('اكتب من الكيبورد مباشرة (بعد ما تضغط على خانة الكتابة في الجهاز)')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
 q('bb').onclick=function(){call('back')};
 q('bh').onclick=function(){call('home')};
 q('br').onclick=function(){call('recents')};
+q('bn').onclick=function(){call('notif')};
+q('bt').onclick=function(){call('qs')};
 q('bd').onclick=function(){call('del')};
 function sendText(){var t=q('tx').value;if(!t)return;call('text','&v='+encodeURIComponent(t),function(r){if(r==='ok'){q('tx').value='';msg('')}else{say(r)}})}
 q('bs').onclick=sendText;
@@ -106,10 +139,13 @@ for(k in KE){KA[k]=KE[k]}
 var ar={KeyQ:['ض','\u064E'],KeyW:['ص','\u064B'],KeyE:['ث','\u064F'],KeyR:['ق','\u064C'],KeyT:['ف','لإ'],KeyY:['غ','إ'],KeyU:['ع','`'],KeyI:['ه','÷'],KeyO:['خ','×'],KeyP:['ح','؛'],BracketLeft:['ج','<'],BracketRight:['د','>'],KeyA:['ش','\u0650'],KeyS:['س','\u064D'],KeyD:['ي',']'],KeyF:['ب','['],KeyG:['ل','لأ'],KeyH:['ا','أ'],KeyJ:['ت','ـ'],KeyK:['ن','،'],KeyL:['م','/'],Semicolon:['ك',':'],Quote:['ط','"'],KeyZ:['ئ','~'],KeyX:['ء','\u0652'],KeyC:['ؤ','}'],KeyV:['ر','{'],KeyB:['لا','لآ'],KeyN:['ى','آ'],KeyM:['ة',"'"],Comma:['و',','],Period:['ز','.'],Slash:['ظ','؟'],Backquote:['ذ','\u0651']};
 for(k in ar){KA[k]=ar[k]}
 })();
+var KC={32:'Space',59:'Semicolon',61:'Equal',173:'Minus',186:'Semicolon',187:'Equal',188:'Comma',189:'Minus',190:'Period',191:'Slash',192:'Backquote',219:'BracketLeft',220:'Backslash',221:'BracketRight',222:'Quote',110:'NumpadDecimal',107:'NumpadAdd',109:'NumpadSubtract',106:'NumpadMultiply',111:'NumpadDivide'};
+(function(){var i;for(i=65;i<=90;i++){KC[i]='Key'+String.fromCharCode(i)}for(i=48;i<=57;i++){KC[i]='Digit'+String.fromCharCode(i)}for(i=96;i<=105;i++){KC[i]='Numpad'+(i-96)}})();
+function kcode(e){var c=e.code;if(!c||c==='Unidentified'){c=KC[e.keyCode]}return c}
 function mk(e){
-var t=(lang==='ar'?KA:KE)[e.code];if(!t)return null;
+var cd=kcode(e),t=(lang==='ar'?KA:KE)[cd];if(!t)return null;
 var s=e.shiftKey;
-if(lang==='en'&&/^Key/.test(e.code)&&e.getModifierState&&e.getModifierState('CapsLock')){s=!s}
+if(lang==='en'&&/^Key/.test(cd)&&e.getModifierState&&e.getModifierState('CapsLock')){s=!s}
 return t[s?1:0]}
 function setLang(l){lang=l;q('bl').textContent=(l==='ar')?'اللغة: عربي':'Language: English';try{localStorage.setItem('lg',l)}catch(x){}}
 q('bl').onclick=function(){setLang(lang==='ar'?'en':'ar')};
@@ -117,7 +153,7 @@ try{var sl=localStorage.getItem('lg');if(sl==='en'||sl==='ar'){lang=sl}}catch(x)
 setLang(lang);
 P.addEventListener('click',function(e){if(e.target.tagName==='BUTTON'){e.target.blur()}});
 q('t').onclick=function(){P.classList.toggle('k')};
-function setQ(n){qv=n;q('bq').textContent='الجودة: '+n+(n===720?' (أسرع)':' (أوضح)')}
+function setQ(n){qv=n;q('bq').textContent='الجودة: '+n+(n===720?' (للتلفزيون)':' (أوضح)')}
 setQ(qv);
 q('bq').onclick=function(){var n=(qv===1080)?720:1080;call('q','&v='+n,function(r){if(r==='ok'){setQ(n)}else{say(r)}})};
 var rv='@@R@@';
@@ -132,14 +168,17 @@ kb=true;
 var it=kq.shift(),a=(it[0]==='c')?'text':it[0],x=(it[0]==='c')?'&v='+encodeURIComponent(it[1]):'';
 call(a,x,function(r){kb=false;if(r==='ok'){msg('')}else{kq=[];if(r==='nofield'){msg('مفيش خانة كتابة مفتوحة على الجهاز، اضغط على الخانة الأول')}else if(r==='fail'){msg('الخانة دي ماقبلتش الكتابة، جرب خانة تانية')}else{say(r)}}kpump()},function(){kb=false;kq=[]})}
 document.addEventListener('keydown',function(e){
-if(!ctl||e.isComposing)return;
+if(!ctl||e.isComposing||e.keyCode===229)return;
 var a=document.activeElement;
-if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))return;
+if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA')&&a.id!=='kb')return;
 if(e.ctrlKey||e.metaKey||e.altKey)return;
-if(e.key==='Backspace'){e.preventDefault();kpush('del','');return}
-if(e.key==='Enter'){e.preventDefault();kpush('enter','');return}
+if(e.key==='Backspace'||e.keyCode===8){e.preventDefault();kpush('del','');return}
+if(e.key==='Enter'||e.keyCode===13){e.preventDefault();kpush('enter','');return}
 var m=mk(e);
 if(m!==null){e.preventDefault();kpush('c',m)}});
+function kbFlush(){var k=q('kb'),t=k.value;k.value='';if(ctl&&t){kpush('c',t)}}
+q('kb').addEventListener('input',function(e){if(e.isComposing)return;kbFlush()});
+q('kb').addEventListener('compositionend',function(){kbFlush()});
 document.addEventListener('keyup',function(e){
 if(ctl&&(e.key===' '||e.key==='Enter')){var a=document.activeElement;if(a&&a.tagName==='BUTTON'){e.preventDefault()}}});
 q('tx').onkeydown=function(e){
@@ -148,6 +187,16 @@ if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
 var m=mk(e);if(m===null)return;
 e.preventDefault();var t=q('tx');t.setRangeText(m,t.selectionStart,t.selectionEnd,'end')};
 q('bf').onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}};
+var lt=0,PT='mouse';
+function lpCancel(){if(lt){clearTimeout(lt);lt=0}}
+var lh=null;
+function lpPt(a){return encodeURIComponent(a[0].toFixed(4)+','+a[1].toFixed(4)+',0')}
+function lpStart(a){var s={busy:true,pt:null,end:null,last:a};lh=s;call('lps','&p='+lpPt(a),function(r){s.busy=false;if(r!=='ok'){say(r);if(lh===s){lh=null}return}lpFlush(s)},function(){if(lh===s){lh=null}})}
+function lpFlush(s){
+if(!s||s.busy)return;
+if(s.end){var e=s.end;s.end=null;s.busy=true;call('lpe','&p='+lpPt(e),function(){s.busy=false;if(lh===s){lh=null}},function(){s.busy=false;if(lh===s){lh=null}});return}
+if(s.pt){var p=s.pt;s.pt=null;s.busy=true;call('lpm','&p='+lpPt(p),function(){s.busy=false;lpFlush(s)},function(){s.busy=false})}}
+function lpSend(a){call('lp','&p='+encodeURIComponent(a[0].toFixed(4)+','+a[1].toFixed(4)+',0'))}
 function map(e){
 var r=v.getBoundingClientRect(),nw=v.naturalWidth,nh=v.naturalHeight;
 if(!nw||!nh)return null;
@@ -162,23 +211,37 @@ call('g','&p='+encodeURIComponent(s))}
 v.onpointerdown=function(e){
 var ae=document.activeElement;if(ae&&P.contains(ae)){ae.blur()}P.classList.remove('k');
 if(!ctl)return;
+PT=e.pointerType;
+if(e.pointerType==='mouse'&&e.button!==0){if(e.button===3){e.preventDefault();call('back')}return}
+if(!('ontouchstart' in window)){try{q('kb').focus()}catch(x){}}
 var p=map(e);if(!p)return;
-g={t0:Date.now(),pts:[[p[0],p[1],0]],last:0};
+g={t0:Date.now(),pts:[[p[0],p[1],0]],last:0,cx:e.clientX,cy:e.clientY,moved:false,lp:false};
+lpCancel();
+lt=setTimeout(function(){lt=0;if(!g||g.moved)return;g.lp=true;lpStart(g.pts[0])},350);
 try{v.setPointerCapture(e.pointerId)}catch(x){}
 e.preventDefault()};
 v.onpointermove=function(e){
 if(!g)return;
+if(g.lp){var pq=map(e);if(pq&&lh){lh.last=pq;lh.pt=pq;lpFlush(lh)}return}
+if(Math.abs(e.clientX-g.cx)>10||Math.abs(e.clientY-g.cy)>10){g.moved=true;lpCancel()}
 var p=map(e);if(!p)return;
 var t=Date.now()-g.t0;
 if(t-g.last<40)return;
 g.last=t;g.pts.push([p[0],p[1],t])};
 v.onpointerup=function(e){
+lpCancel();
 if(!g)return;
+if(g.lp){var pe=map(e);g=null;if(lh){lh.end=pe||lh.last;lpFlush(lh)}return}
 var p=map(e),t=Date.now()-g.t0;
 if(p){g.pts.push([p[0],p[1],t])}else{var l=g.pts[g.pts.length-1];g.pts.push([l[0],l[1],t])}
 var pts=g.pts;g=null;send(pts)};
-v.onpointercancel=function(){g=null};
-v.oncontextmenu=function(e){if(ctl){e.preventDefault();call('back')}};
+v.onpointercancel=function(){lpCancel();g=null};
+v.oncontextmenu=function(e){
+if(!ctl)return;
+e.preventDefault();
+if(PT==='touch'||PT==='pen')return;
+var p=map(e);if(!p)return;
+lpSend([p[0],p[1],0])};
 v.addEventListener('wheel',function(e){
 if(!ctl)return;
 e.preventDefault();
@@ -193,9 +256,12 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var server: ServerSocket? = null
+    private var redirect: ServerSocket? = null
     private var ht: HandlerThread? = null
     private var handler: Handler? = null
     private var dm: DisplayManager? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile private var latest: ByteArray? = null
     @Volatile private var frameId = 0L
@@ -227,6 +293,15 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             stopSelf()
             return START_NOT_STICKY
         }
+        if (authUser.isEmpty() || authPass.isEmpty()) {
+            val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+            authUser = sp.getString("u", "") ?: ""
+            authPass = sp.getString("p", "") ?: ""
+        }
+        if (authUser.isEmpty() || authPass.isEmpty()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         try {
             alive = true
             pin = (1000 + SecureRandom().nextInt(9000)).toString()
@@ -244,11 +319,37 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             dm?.registerDisplayListener(listener, handler)
             startServer()
+            acquireLocks()
             running = true
+            err = ""
         } catch (e: Exception) {
+            err = (e.message ?: e.javaClass.simpleName)
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    /** Keeps the local Wi-Fi link awake and low-latency while casting (no internet needed). */
+    @Suppress("DEPRECATION")
+    private fun acquireLocks() {
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            val l = wm.createWifiLock(mode, "screencast:wifi")
+            l.setReferenceCounted(false)
+            l.acquire()
+            wifiLock = l
+        } catch (e: Exception) {
+        }
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val w = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "screencast:cpu")
+            w.setReferenceCounted(false)
+            w.acquire()
+            wakeLock = w
+        } catch (e: Exception) {
+        }
     }
 
     private fun startFg() {
@@ -289,9 +390,10 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         val m = realMetrics()
         val longEdge = max(m.widthPixels, m.heightPixels)
         val shortEdge = min(m.widthPixels, m.heightPixels)
-        // short edge = targetShort (720 fast / 1080 sharp), long edge capped at 2560
+        // short edge = targetShort (720 = matches a 720p TV / 1080 sharper), long edge capped
         var s = if (shortEdge > targetShort) targetShort.toFloat() / shortEdge else 1f
-        if (longEdge * s > 2560f) s = 2560f / longEdge
+        val cap = if (targetShort <= 720) 1600f else 2560f
+        if (longEdge * s > cap) s = cap / longEdge
         val w = (m.widthPixels * s).toInt() and 1.inv()
         val h = (m.heightPixels * s).toInt() and 1.inv()
         if (display != null && w == curW && h == curH) return
@@ -342,10 +444,52 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         }
     }
 
+    /** بيعمل/بيحمّل شهادة HTTPS ذاتية التوقيع، ومفتاحها الخاص محفوظ في Android Keystore (مش بيطلع من الجهاز). */
+    @android.annotation.TargetApi(23)
+    private fun tlsContext(): SSLContext {
+        if (Build.VERSION.SDK_INT < 23) throw IllegalStateException("HTTPS محتاج أندرويد 6 أو أحدث")
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        if (!ks.containsAlias(ALIAS)) {
+            val kpg = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY or
+                    KeyProperties.PURPOSE_DECRYPT or KeyProperties.PURPOSE_ENCRYPT
+            )
+                .setKeySize(2048)
+                .setDigests(
+                    KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA1, KeyProperties.DIGEST_SHA256,
+                    KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512
+                )
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
+                .setCertificateSubject(X500Principal("CN=Screen Cast, O=Screen Cast"))
+                .setCertificateSerialNumber(BigInteger.valueOf(System.currentTimeMillis()))
+                .setCertificateNotBefore(Date(System.currentTimeMillis() - 24L * 3600 * 1000))
+                .setCertificateNotAfter(Date(System.currentTimeMillis() + 3650L * 24 * 3600 * 1000))
+                .build()
+            kpg.initialize(spec)
+            kpg.generateKeyPair()
+        }
+        val cert = ks.getCertificate(ALIAS) as X509Certificate
+        fp = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+            .joinToString(":") { "%02X".format(it) }
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(ks, null)
+        val ctx = SSLContext.getInstance("TLS")
+        ctx.init(kmf.keyManagers, null, null)
+        return ctx
+    }
+
     private fun startServer() {
-        val ss = ServerSocket()
+        val ctx = tlsContext()
+        val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(PORT))
+        val want = listOf("TLSv1.3", "TLSv1.2")
+        val have = ss.supportedProtocols.toSet()
+        ss.enabledProtocols = want.filter { it in have }.toTypedArray()
+        ss.bind(InetSocketAddress(TLS_PORT))
         server = ss
         thread(isDaemon = true) {
             while (!ss.isClosed) {
@@ -357,19 +501,76 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                 }
             }
         }
+        // بورت 8080: بيحوّل أي حد كتب http:// لـ https:// من غير ما يقدم أي محتوى
+        try {
+            val rs = ServerSocket()
+            rs.reuseAddress = true
+            rs.bind(InetSocketAddress(PORT))
+            redirect = rs
+            thread(isDaemon = true) {
+                while (!rs.isClosed) {
+                    try {
+                        val c = rs.accept()
+                        thread(isDaemon = true) { redirectToHttps(c) }
+                    } catch (e: Exception) {
+                        break
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun redirectToHttps(c: Socket) {
+        try {
+            c.soTimeout = 5000
+            val ins = c.getInputStream().bufferedReader()
+            ins.readLine() ?: return
+            var host = ""
+            while (true) {
+                val l = ins.readLine() ?: break
+                if (l.isEmpty()) break
+                if (l.startsWith("host:", ignoreCase = true)) host = l.substring(5).trim().substringBefore(':')
+            }
+            val ok = host.isNotEmpty() && host.length <= 100 && host.all { it.isLetterOrDigit() || it == '.' || it == '-' }
+            val out = c.getOutputStream()
+            if (ok) {
+                out.write(
+                    ("HTTP/1.1 301 Moved Permanently\r\nLocation: https://$host:$TLS_PORT/\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray()
+                )
+            } else {
+                out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            }
+            out.flush()
+        } catch (e: Exception) {
+        } finally {
+            try { c.close() } catch (e: Exception) {}
+        }
     }
 
     private fun handle(s: Socket) {
         try {
             s.tcpNoDelay = true
+            s.soTimeout = 10000
             val ins = s.getInputStream().bufferedReader()
             val first = ins.readLine() ?: return
+            var authHeader: String? = null
             while (true) {
                 val l = ins.readLine() ?: break
                 if (l.isEmpty()) break
+                if (l.startsWith("authorization:", ignoreCase = true)) {
+                    authHeader = l.substring(14).trim()
+                }
             }
             val path = first.split(" ").getOrNull(1) ?: "/"
             val os = BufferedOutputStream(s.getOutputStream())
+            val verdict = checkAuth(authHeader)
+            if (verdict != 0) {
+                denyAuth(os, verdict)
+                return
+            }
+            s.soTimeout = 0
             if (path.startsWith("/stream")) {
                 stream(os)
             } else if (path.startsWith("/ctl")) {
@@ -390,6 +591,58 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             } catch (e: Exception) {
             }
         }
+    }
+
+    private var authFails = 0
+    @Volatile private var authLockUntil = 0L
+
+    private fun sameBytes(a: String, b: String): Boolean =
+        MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+
+    /** 0 = مسموح، 1 = محتاج يوزر وباسورد، 2 = بيانات غلط، 3 = مقفول مؤقتًا */
+    @Synchronized
+    private fun checkAuth(header: String?): Int {
+        val now = System.currentTimeMillis()
+        if (now < authLockUntil) return 3
+        if (authUser.isEmpty() || authPass.isEmpty()) return 1
+        if (header == null || !header.startsWith("Basic ", ignoreCase = true)) return 1
+        val decoded = try {
+            String(Base64.decode(header.substring(6).trim(), Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            return 2
+        }
+        val i = decoded.indexOf(':')
+        if (i < 0) return 2
+        val u = decoded.substring(0, i)
+        val p = decoded.substring(i + 1)
+        // نقارن الاتنين دايمًا عشان نتجنب هجمات التوقيت
+        val okU = sameBytes(u, authUser)
+        val okP = sameBytes(p, authPass)
+        if (okU && okP) {
+            authFails = 0
+            return 0
+        }
+        authFails++
+        if (authFails >= 5) {
+            authFails = 0
+            authLockUntil = now + 30000L
+            return 3
+        }
+        return 2
+    }
+
+    private fun denyAuth(os: BufferedOutputStream, verdict: Int) {
+        val locked = verdict == 3
+        val text = if (locked) "محاولات كتير، استنى نص دقيقة وجرب تاني" else "لازم تدخل اليوزر والباسورد"
+        val body = text.toByteArray(Charsets.UTF_8)
+        val head = StringBuilder()
+        head.append(if (locked) "HTTP/1.1 429 Too Many Requests\r\n" else "HTTP/1.1 401 Unauthorized\r\n")
+        if (!locked) head.append("WWW-Authenticate: Basic realm=\"Screen Cast\", charset=\"UTF-8\"\r\n")
+        head.append("Content-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\n")
+        head.append("Content-Length: ").append(body.size).append("\r\nConnection: close\r\n\r\n")
+        os.write(head.toString().toByteArray())
+        os.write(body)
+        os.flush()
     }
 
     private var fails = 0
@@ -443,7 +696,11 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         val ok = when (a) {
             "check" -> true
             "g" -> svc.gesture(parsePts(q["p"] ?: ""))
-            "back", "home", "recents" -> svc.act(a)
+            "back", "home", "recents", "notif", "qs" -> svc.act(a)
+            "lp" -> svc.longPress(parsePts(q["p"] ?: ""))
+            "lps" -> svc.holdStart(parsePts(q["p"] ?: ""))
+            "lpm" -> svc.holdMove(parsePts(q["p"] ?: ""))
+            "lpe" -> svc.holdEnd(parsePts(q["p"] ?: ""))
             "text" -> svc.typeText(q["v"] ?: "", false)
             "del" -> svc.typeText("", true)
             "enter" -> svc.pressEnter()
@@ -455,7 +712,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                 }
             )
             "q" -> {
-                targetShort = if ((q["v"]?.toIntOrNull() ?: 1080) <= 720) 720 else 1080
+                targetShort = if ((q["v"]?.toIntOrNull() ?: 720) <= 720) 720 else 1080
                 configure()
                 true
             }
@@ -512,6 +769,11 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         running = false
         try { dm?.unregisterDisplayListener(listener) } catch (e: Exception) {}
         try { server?.close() } catch (e: Exception) {}
+        try { redirect?.close() } catch (e: Exception) {}
+        try { wifiLock?.let { if (it.isHeld) it.release() } } catch (e: Exception) {}
+        try { wakeLock?.let { if (it.isHeld) it.release() } } catch (e: Exception) {}
+        wifiLock = null
+        wakeLock = null
         try { display?.release() } catch (e: Exception) {}
         try { reader?.close() } catch (e: Exception) {}
         try { projection?.stop() } catch (e: Exception) {}
@@ -523,6 +785,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         frameBmp = null
         clients.set(0)
         pin = ""
+        fp = ""
         super.onDestroy()
     }
 }

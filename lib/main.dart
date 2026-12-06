@@ -47,7 +47,9 @@ class _HomeState extends State<Home> {
   bool running = false;
   bool busy = false;
   int clients = 0;
-  int port = 8080;
+  int port = 8443;
+  String fp = '';
+  String err = '';
   String pin = '';
   bool ctlOn = false;
   String? ip;
@@ -56,6 +58,10 @@ class _HomeState extends State<Home> {
   String curName = '';
   bool checking = false;
   UpdateInfo? update;
+  final userCtl = TextEditingController();
+  final passCtl = TextEditingController();
+  bool hidePass = true;
+  bool credsSaved = false;
 
   @override
   void initState() {
@@ -68,10 +74,50 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     timer?.cancel();
+    userCtl.dispose();
+    passCtl.dispose();
     super.dispose();
   }
 
+  Future<void> loadCreds() async {
+    try {
+      final c = await ch.invokeMapMethod<String, dynamic>('getCreds');
+      final u = (c?['user'] as String?) ?? '';
+      final p = (c?['pass'] as String?) ?? '';
+      userCtl.text = u;
+      passCtl.text = p;
+      credsSaved = u.isNotEmpty && p.length >= 6;
+    } catch (_) {}
+  }
+
+  Future<bool> saveCreds() async {
+    final u = userCtl.text.trim();
+    final p = passCtl.text;
+    if (u.isEmpty) {
+      snack('اكتب اسم المستخدم');
+      return false;
+    }
+    if (u.contains(':')) {
+      snack('اسم المستخدم مينفعش يحتوي على :');
+      return false;
+    }
+    if (p.length < 6) {
+      snack('الباسورد لازم يكون 6 حروف أو أرقام على الأقل');
+      return false;
+    }
+    try {
+      await ch.invokeMethod('setCreds', {'user': u, 'pass': p});
+      if (mounted) setState(() => credsSaved = true);
+      snack('تم حفظ اليوزر والباسورد');
+      return true;
+    } on PlatformException {
+      snack('تعذر حفظ البيانات');
+      return false;
+    }
+  }
+
   Future<void> init() async {
+    await loadCreds();
     try {
       final v = await ch.invokeMapMethod<String, dynamic>('version');
       curBuild = (v?['code'] as int?) ?? 0;
@@ -269,7 +315,9 @@ class _HomeState extends State<Home> {
         running = m['running'] == true;
         clients = (m['clients'] as int?) ?? 0;
         ip = m['ip'] as String?;
-        port = (m['port'] as int?) ?? 8080;
+        port = (m['port'] as int?) ?? 8443;
+        fp = (m['fp'] as String?) ?? '';
+        err = (m['err'] as String?) ?? '';
         pin = (m['pin'] as String?) ?? '';
         ctlOn = m['control'] == true;
       });
@@ -281,6 +329,7 @@ class _HomeState extends State<Home> {
       snack('مش متصل بواي فاي. اتصل بشبكة أو شغّل الهوت سبوت الأول');
       return;
     }
+    if (!await saveCreds()) return;
     setState(() => busy = true);
     try {
       final ok = await ch.invokeMethod<bool>('start');
@@ -290,6 +339,7 @@ class _HomeState extends State<Home> {
     }
     await Future.delayed(const Duration(milliseconds: 700));
     await refresh();
+    if (!running && err.isNotEmpty) snack('تعذر تشغيل HTTPS: $err');
     if (mounted) setState(() => busy = false);
   }
 
@@ -337,7 +387,7 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
-    final url = ip == null ? null : 'http://$ip:$port';
+    final url = ip == null ? null : 'https://$ip:$port';
 
     final Widget browserBody = running
         ? Column(
@@ -372,6 +422,21 @@ class _HomeState extends State<Home> {
                   ),
                 ]),
               ),
+              const SizedBox(height: 8),
+              Text(
+                  'الاتصال مشفّر HTTPS بشهادة ذاتية: أول مرة المتصفح هيحذّرك، '
+                  'اختار "متابعة/Advanced" مرة واحدة بس.',
+                  style: TextStyle(color: Colors.white.withAlpha(170))),
+              if (fp.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                const Text('بصمة الشهادة (SHA-256) للتأكد:'),
+                SelectableText(fp,
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(fontSize: 11)),
+              ],
+              const SizedBox(height: 8),
+              Text('هيطلب منك اليوزر والباسورد: ${userCtl.text}',
+                  style: TextStyle(color: Colors.white.withAlpha(170))),
               const SizedBox(height: 10),
               Row(children: [
                 const Icon(Icons.tv, size: 20),
@@ -392,14 +457,48 @@ class _HomeState extends State<Home> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const Text(
-                  '1) وصّل التاب والتلفزيون على نفس الواي فاي.\n'
+                  '1) وصّل التاب والتلفزيون على نفس الواي فاي (أو شغّل الهوت سبوت).\n'
                   '2) اضغط ابدأ ووافق على تسجيل الشاشة.\n'
-                  '3) افتح متصفح التلفزيون واكتب العنوان اللي هيظهر.'),
+                  '3) افتح متصفح التلفزيون واكتب العنوان (https)، ووافق على تحذير الشهادة مرة، وادخل اليوزر والباسورد اللي حطيتهم تحت.\n\n'
+                  'العرض بيشتغل على الشبكة المحلية بس، ومش محتاج إنترنت.'),
               if (ip == null) ...[
                 const SizedBox(height: 10),
                 Text('مش متصل بواي فاي حاليًا',
                     style: TextStyle(color: Colors.orange.shade300)),
               ],
+              const SizedBox(height: 14),
+              TextField(
+                controller: userCtl,
+                textDirection: TextDirection.ltr,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => credsSaved = false,
+                decoration: const InputDecoration(
+                  labelText: 'اسم المستخدم',
+                  prefixIcon: Icon(Icons.person_outline),
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: passCtl,
+                textDirection: TextDirection.ltr,
+                obscureText: hidePass,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => credsSaved = false,
+                decoration: InputDecoration(
+                  labelText: 'الباسورد (6 على الأقل)',
+                  prefixIcon: const Icon(Icons.lock_outline),
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    icon: Icon(hidePass
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined),
+                    onPressed: () => setState(() => hidePass = !hidePass),
+                  ),
+                ),
+              ),
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: busy ? null : start,
@@ -441,7 +540,9 @@ class _HomeState extends State<Home> {
         const Text(
             '1) فعّل خدمة "عرض الشاشة - التحكم" من إمكانية الوصول.\n'
             '2) في متصفح التلفزيون اضغط ☰ واكتب الـ PIN واضغط "تفعيل التحكم".\n'
-            '3) كليك = لمسة، اسحب = سحب، عجلة الماوس = تمرير، كليك يمين = رجوع.'),
+            '3) كليك = لمسة، اسحب = سحب، عجلة الماوس = تمرير.\n'
+            '4) كليك يمين = قايمة الخيارات. اضغط مطولًا (حوالي ثانية) من غير ما تحرك، وبعدين اسحب في نفس الحركة لنقل الأيقونات والتحديد.\n'
+            '5) الرجوع من الزر اللي في القايمة أو زر الماوس الجانبي.'),
         const SizedBox(height: 12),
         FilledButton.tonalIcon(
           onPressed: openAccessibility,
