@@ -49,9 +49,15 @@ class MainActivity : FlutterActivity() {
                         result.success(
                             mapOf(
                                 "user" to (sp.getString("u", "") ?: ""),
-                                "pass" to (sp.getString("p", "") ?: "")
+                                "pass" to (sp.getString("p", "") ?: ""),
+                                "http" to sp.getBoolean("http", false)
                             )
                         )
+                    }
+                    "setHttp" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        getSharedPreferences("auth", Context.MODE_PRIVATE).edit().putBoolean("http", on).apply()
+                        result.success(true)
                     }
                     "setCreds" -> {
                         val u = (call.argument<String>("user") ?: "").trim()
@@ -80,6 +86,7 @@ class MainActivity : FlutterActivity() {
                             "port" to MirrorService.TLS_PORT,
                             "fp" to MirrorService.fp,
                             "audio" to MirrorService.audioOn,
+                            "http" to MirrorService.httpMode,
                             "err" to MirrorService.err
                         )
                     )

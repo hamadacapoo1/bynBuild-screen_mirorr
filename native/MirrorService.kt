@@ -87,6 +87,10 @@ class MirrorService : Service() {
         @Volatile
         var audioOn = false
 
+        // وضع التوافق: HTTP عادي على بورت 8080 (اختياري، للتلفزيونات اللي مبتدعمش HTTPS)
+        @Volatile
+        var httpMode = false
+
         @Volatile
         var err = ""
 
@@ -335,10 +339,11 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             stopSelf()
             return START_NOT_STICKY
         }
+        val spAuth = getSharedPreferences("auth", Context.MODE_PRIVATE)
+        httpMode = spAuth.getBoolean("http", false)
         if (authUser.isEmpty() || authPass.isEmpty()) {
-            val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
-            authUser = sp.getString("u", "") ?: ""
-            authPass = sp.getString("p", "") ?: ""
+            authUser = spAuth.getString("u", "") ?: ""
+            authPass = spAuth.getString("p", "") ?: ""
         }
         if (authUser.isEmpty() || authPass.isEmpty()) {
             stopSelf()
@@ -608,26 +613,35 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
     }
 
     private fun startServer() {
-        val ctx = tlsContext()
-        sslCtx = ctx
-        val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
-        ss.reuseAddress = true
-        val want = listOf("TLSv1.3", "TLSv1.2")
-        val have = ss.supportedProtocols.toSet()
-        ss.enabledProtocols = want.filter { it in have }.toTypedArray()
-        ss.bind(InetSocketAddress(TLS_PORT))
-        server = ss
-        thread(isDaemon = true) {
-            while (!ss.isClosed) {
-                try {
-                    val s = ss.accept()
-                    thread(isDaemon = true) { handle(s) }
-                } catch (e: Exception) {
-                    break
+        var ctx: SSLContext? = null
+        try {
+            ctx = tlsContext()
+            sslCtx = ctx
+        } catch (e: Exception) {
+            // لو وضع HTTP مفعّل نكمّل بيه حتى لو HTTPS فشل، غير كده نوقف عشان منشتغلش من غير تشفير بالغلط
+            if (!httpMode) throw e
+            fp = ""
+        }
+        if (ctx != null) {
+            val ss = ctx.serverSocketFactory.createServerSocket() as SSLServerSocket
+            ss.reuseAddress = true
+            val want = listOf("TLSv1.3", "TLSv1.2")
+            val have = ss.supportedProtocols.toSet()
+            ss.enabledProtocols = want.filter { it in have }.toTypedArray()
+            ss.bind(InetSocketAddress(TLS_PORT))
+            server = ss
+            thread(isDaemon = true) {
+                while (!ss.isClosed) {
+                    try {
+                        val s = ss.accept()
+                        thread(isDaemon = true) { handle(s) }
+                    } catch (e: Exception) {
+                        break
+                    }
                 }
             }
         }
-        // بورت 8080: بيحوّل أي حد كتب http:// لـ https:// من غير ما يقدم أي محتوى
+        // بورت 8080: افتراضيًا بيحوّل لـ HTTPS من غير ما يقدم محتوى، ولو وضع HTTP مفعّل بيقدم الصفحة نفسها (بنفس اليوزر والباسورد)
         try {
             val rs = ServerSocket()
             rs.reuseAddress = true
@@ -637,13 +651,18 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                 while (!rs.isClosed) {
                     try {
                         val c = rs.accept()
-                        thread(isDaemon = true) { redirectToHttps(c) }
+                        if (httpMode) {
+                            thread(isDaemon = true) { handle(c) }
+                        } else {
+                            thread(isDaemon = true) { redirectToHttps(c) }
+                        }
                     } catch (e: Exception) {
                         break
                     }
                 }
             }
         } catch (e: Exception) {
+            if (httpMode) throw e
         }
     }
 

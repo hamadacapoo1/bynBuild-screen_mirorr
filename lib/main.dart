@@ -56,6 +56,8 @@ class _HomeState extends State<Home> {
   int port = 8443;
   String fp = '';
   bool audioOn = false;
+  bool httpPref = false;
+  bool httpRun = false;
   String err = '';
   String pin = '';
   bool ctlOn = false;
@@ -94,6 +96,7 @@ class _HomeState extends State<Home> {
       userCtl.text = u;
       passCtl.text = p;
       credsSaved = u.isNotEmpty && p.length >= 6;
+      httpPref = c?['http'] == true;
     } catch (_) {}
   }
 
@@ -406,6 +409,7 @@ class _HomeState extends State<Home> {
         port = (m['port'] as int?) ?? 8443;
         fp = (m['fp'] as String?) ?? '';
         audioOn = m['audio'] == true;
+        httpRun = m['http'] == true;
         err = (m['err'] as String?) ?? '';
         pin = (m['pin'] as String?) ?? '';
         ctlOn = m['control'] == true;
@@ -476,7 +480,9 @@ class _HomeState extends State<Home> {
 
   @override
   Widget build(BuildContext context) {
-    final url = ip == null ? null : 'https://$ip:$port';
+    final url = ip == null
+        ? null
+        : (httpRun ? 'http://$ip:8080' : 'https://$ip:$port');
 
     final Widget browserBody = running
         ? Column(
@@ -512,21 +518,34 @@ class _HomeState extends State<Home> {
                 ]),
               ),
               const SizedBox(height: 8),
+              if (httpRun) ...[
+                Text(
+                    'وضع HTTP (توافق): الاتصال مش مشفّر، واليوزر والباسورد بيتبعتوا '
+                    'من غير تشفير على الشبكة. استخدمه على شبكتك الخاصة بس.',
+                    style: TextStyle(color: Colors.amber.shade200)),
+                if (fp.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text('HTTPS شغال كمان على: https://$ip:$port',
+                      textDirection: TextDirection.ltr,
+                      style: TextStyle(color: Colors.white.withAlpha(170))),
+                ],
+              ] else ...[
               Text(
-                  'اكتب العنوان كامل بـ https:// والبورت ($port). '
-                  'أو اكتب $ip:8080 بس وهيتحوّل لـ HTTPS لوحده.',
-                  style: TextStyle(color: Colors.amber.shade200)),
-              const SizedBox(height: 8),
-              Text(
-                  'الاتصال مشفّر HTTPS بشهادة ذاتية: أول مرة المتصفح هيحذّرك، '
-                  'اختار "متابعة/Advanced" مرة واحدة بس.',
-                  style: TextStyle(color: Colors.white.withAlpha(170))),
-              if (fp.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                const Text('بصمة الشهادة (SHA-256) للتأكد:'),
-                SelectableText(fp,
-                    textDirection: TextDirection.ltr,
-                    style: const TextStyle(fontSize: 11)),
+                    'اكتب العنوان كامل بـ https:// والبورت ($port). '
+                    'أو اكتب $ip:8080 بس وهيتحوّل لـ HTTPS لوحده.',
+                    style: TextStyle(color: Colors.amber.shade200)),
+                const SizedBox(height: 8),
+                Text(
+                    'الاتصال مشفّر HTTPS بشهادة ذاتية: أول مرة المتصفح هيحذّرك، '
+                    'اختار "متابعة/Advanced" مرة واحدة بس.',
+                    style: TextStyle(color: Colors.white.withAlpha(170))),
+                if (fp.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  const Text('بصمة الشهادة (SHA-256) للتأكد:'),
+                  SelectableText(fp,
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(fontSize: 11)),
+                ],
               ],
               const SizedBox(height: 8),
               Row(children: [
@@ -604,6 +623,22 @@ class _HomeState extends State<Home> {
                     onPressed: () => setState(() => hidePass = !hidePass),
                   ),
                 ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('وضع التوافق HTTP (للتلفزيونات القديمة)'),
+                subtitle: const Text(
+                    'استخدمه لو متصفح التلفزيون مش بيفتح HTTPS. أقل أمانًا: '
+                    'مفيش تشفير، لكن لسه بيطلب يوزر وباسورد.'),
+                value: httpPref,
+                onChanged: busy
+                    ? null
+                    : (v) async {
+                        setState(() => httpPref = v);
+                        try {
+                          await ch.invokeMethod('setHttp', {'on': v});
+                        } catch (_) {}
+                      },
               ),
               const SizedBox(height: 12),
               FilledButton.icon(
