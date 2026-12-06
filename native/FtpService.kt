@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import kotlin.concurrent.thread
 
 /** خدمة أمامية بتخلي سيرفر الـ FTP شغال حتى لو التطبيق في الخلفية. */
 class FtpService : Service() {
@@ -65,8 +66,29 @@ class FtpService : Service() {
             }
         } catch (e: Exception) {
         }
+        if (!watching) {
+            watching = true
+            thread(isDaemon = true) {
+                var idleSince = System.currentTimeMillis()
+                while (FtpServer.running) {
+                    try { Thread.sleep(10000) } catch (e: Exception) {}
+                    val m = FtpServer.idleMinutes
+                    if (m <= 0 || FtpServer.clients.get() > 0) {
+                        idleSince = System.currentTimeMillis()
+                        continue
+                    }
+                    if (System.currentTimeMillis() - idleSince > m * 60_000L) {
+                        stopSelf()
+                        break
+                    }
+                }
+                watching = false
+            }
+        }
         return START_NOT_STICKY
     }
+
+    @Volatile private var watching = false
 
     override fun onDestroy() {
         FtpServer.stop()

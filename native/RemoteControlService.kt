@@ -350,6 +350,23 @@ class RemoteControlService : AccessibilityService() {
 
     fun hasInput(): Boolean = findInput() != null
 
+    fun setClip(t: String): Boolean = try {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("t", t))
+        true
+    } catch (e: Exception) {
+        false
+    }
+
+    /** قراءة الحافظة ممكن تتقيّد من أندرويد 10+ لو التطبيق مش في الواجهة؛ بترجع نص فاضي في الحالة دي. */
+    fun getClip(): String? = try {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val c = cm.primaryClip
+        if (c != null && c.itemCount > 0) c.getItemAt(0).coerceToText(this).toString() else ""
+    } catch (e: Exception) {
+        null
+    }
+
     private fun pasteFallback(node: AccessibilityNodeInfo, add: String): Boolean {
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager

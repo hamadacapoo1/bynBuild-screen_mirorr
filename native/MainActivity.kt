@@ -8,6 +8,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -21,8 +22,61 @@ import java.net.NetworkInterface
 class MainActivity : FlutterActivity() {
     private var pending: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleAutostart(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleAutostart(intent)
+    }
+
+    /** بدء العرض من زر الإعدادات السريعة (Quick Settings Tile). */
+    private fun handleAutostart(i: Intent?) {
+        if (i == null || !i.getBooleanExtra("autostart", false)) return
+        i.removeExtra("autostart")
+        if (MirrorService.running) return
+        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+        if ((sp.getString("u", "") ?: "").isEmpty() || (sp.getString("p", "") ?: "").length < 6) return
+        applyShareSettings()
+        pending = null
+        beginStart()
+    }
+
+    private fun applyShareSettings() {
+        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+        FtpServer.allowWrite = sp.getBoolean("ftpWrite", true)
+        val r = File(sp.getString("shareRoot", "") ?: "")
+        FtpServer.root = if (r.path.isNotEmpty() && r.isDirectory) r else Environment.getExternalStorageDirectory()
+        FtpServer.roUser = sp.getString("roU", "") ?: ""
+        FtpServer.roPass = sp.getString("roP", "") ?: ""
+        FtpServer.ftps = sp.getBoolean("ftps", false)
+        FtpServer.ftpsRequire = sp.getBoolean("ftpsReq", false)
+        val idle = sp.getInt("idleMin", 0)
+        FtpServer.idleMinutes = idle
+        MirrorService.idleMinutes = idle
+        FtpServer.storageOk = hasStorageAccess()
+    }
+
+    private fun beginStart() {
+        // إذن الميكروفون لازم لالتقاط صوت الجهاز (أندرويد 10+)، والعرض بيشتغل حتى لو رفضته
+        if (Build.VERSION.SDK_INT >= 29 &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1002)
+            } catch (e: Exception) {
+                launchProjection()
+            }
+        } else {
+            launchProjection()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        applyShareSettings()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "screencast")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -31,19 +85,9 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                             return@setMethodCallHandler
                         }
+                        applyShareSettings()
                         pending = result
-                        // إذن الميكروفون لازم لالتقاط صوت الجهاز (أندرويد 10+)، والعرض بيشتغل حتى لو رفضته
-                        if (Build.VERSION.SDK_INT >= 29 &&
-                            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            try {
-                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1002)
-                            } catch (e: Exception) {
-                                launchProjection()
-                            }
-                        } else {
-                            launchProjection()
-                        }
+                        beginStart()
                     }
                     "getCreds" -> {
                         val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
@@ -103,7 +147,9 @@ class MainActivity : FlutterActivity() {
                             "ftpPort" to FtpServer.port,
                             "ftpErr" to FtpServer.err,
                             "ftpWrite" to FtpServer.allowWrite,
-                            "storage" to hasStorageAccess()
+                            "storage" to hasStorageAccess().also { FtpServer.storageOk = it },
+                            "conns" to Guard.list(),
+                            "dimOn" to (MirrorService.inst != null)
                         )
                     )
                     "openCast" -> {
@@ -169,8 +215,7 @@ class MainActivity : FlutterActivity() {
                             FtpServer.user = u
                             FtpServer.pass = p
                             FtpServer.port = port
-                            FtpServer.allowWrite = sp.getBoolean("ftpWrite", true)
-                            FtpServer.root = Environment.getExternalStorageDirectory()
+                            applyShareSettings()
                             FtpServer.err = ""
                             val i = Intent(this, FtpService::class.java)
                             try {
@@ -212,6 +257,108 @@ class MainActivity : FlutterActivity() {
                     }
                     "openStorageAccess" -> {
                         askStorageAccess()
+                        result.success(true)
+                    }
+                    "getSettings" -> {
+                        val sp = getSharedPreferences("auth", Context.MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "preset" to sp.getInt("preset", 720),
+                                "idleMin" to sp.getInt("idleMin", 0),
+                                "dim" to sp.getBoolean("dim", false),
+                                "shareRoot" to (sp.getString("shareRoot", "") ?: ""),
+                                "roUser" to (sp.getString("roU", "") ?: ""),
+                                "roPass" to (sp.getString("roP", "") ?: ""),
+                                "ftps" to sp.getBoolean("ftps", false),
+                                "ftpsReq" to sp.getBoolean("ftpsReq", false)
+                            )
+                        )
+                    }
+                    "setSetting" -> {
+                        val k = call.argument<String>("k") ?: ""
+                        val ed = getSharedPreferences("auth", Context.MODE_PRIVATE).edit()
+                        when (k) {
+                            "preset" -> {
+                                val v = call.argument<Int>("v") ?: 720
+                                ed.putInt("preset", v)
+                                MirrorService.applyPreset(v)
+                            }
+                            "idleMin" -> ed.putInt("idleMin", call.argument<Int>("v") ?: 0)
+                            "dim" -> {
+                                val v = call.argument<Boolean>("v") ?: false
+                                if (v && Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+                                    try {
+                                        startActivity(
+                                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                                        )
+                                    } catch (e: Exception) {
+                                    }
+                                    result.success("perm")
+                                    return@setMethodCallHandler
+                                }
+                                ed.putBoolean("dim", v)
+                                MirrorService.inst?.setDim(v)
+                            }
+                            "ftps" -> ed.putBoolean("ftps", call.argument<Boolean>("v") ?: false)
+                            "ftpsReq" -> ed.putBoolean("ftpsReq", call.argument<Boolean>("v") ?: false)
+                            "shareRoot" -> {
+                                val v = call.argument<String>("v") ?: ""
+                                if (v.isNotEmpty() && !File(v).isDirectory) {
+                                    result.error("DIR", "not a directory", null)
+                                    return@setMethodCallHandler
+                                }
+                                ed.putString("shareRoot", v)
+                            }
+                            else -> {
+                                result.error("KEY", "unknown", null)
+                                return@setMethodCallHandler
+                            }
+                        }
+                        ed.apply()
+                        applyShareSettings()
+                        result.success("ok")
+                    }
+                    "setRo" -> {
+                        val u = (call.argument<String>("user") ?: "").trim()
+                        val p = call.argument<String>("pass") ?: ""
+                        val main = getSharedPreferences("auth", Context.MODE_PRIVATE).getString("u", "") ?: ""
+                        if (u.isNotEmpty() && (u.contains(":") || p.length < 6 || u == main)) {
+                            result.error("RO", "invalid", null)
+                        } else {
+                            getSharedPreferences("auth", Context.MODE_PRIVATE)
+                                .edit().putString("roU", u).putString("roP", if (u.isEmpty()) "" else p).apply()
+                            applyShareSettings()
+                            result.success(true)
+                        }
+                    }
+                    "listDirs" -> {
+                        val p = call.argument<String>("path") ?: ""
+                        val top = Environment.getExternalStorageDirectory()
+                        var base = if (p.isEmpty()) top else File(p)
+                        try {
+                            if (!base.canonicalPath.startsWith(top.canonicalPath)) base = top
+                        } catch (e: Exception) {
+                            base = top
+                        }
+                        val dirs = (base.listFiles() ?: emptyArray())
+                            .filter { it.isDirectory && !it.name.startsWith(".") }
+                            .map { it.name }
+                            .sortedBy { it.lowercase() }
+                        result.success(
+                            mapOf(
+                                "path" to base.absolutePath,
+                                "top" to top.absolutePath,
+                                "parent" to (if (base.absolutePath == top.absolutePath) "" else (base.parent ?: "")),
+                                "dirs" to dirs
+                            )
+                        )
+                    }
+                    "kick" -> {
+                        Guard.kick(call.argument<Int>("id") ?: -1, call.argument<Boolean>("ban") ?: false)
+                        result.success(true)
+                    }
+                    "clearBans" -> {
+                        Guard.clearBans()
                         result.success(true)
                     }
                     "openAccessibility" -> {
@@ -267,14 +414,14 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun launchProjection() {
-        val r = pending ?: return
+        val r = pending
         try {
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             @Suppress("DEPRECATION")
             startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
         } catch (e: Exception) {
             pending = null
-            r.error("START", e.message, null)
+            r?.error("START", e.message, null)
         }
     }
 

@@ -7,6 +7,7 @@ import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.ssl.SSLSocket
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
@@ -23,6 +24,12 @@ object FtpServer {
     @Volatile var pass = ""
     @Volatile var allowWrite = true
     @Volatile var root: File = File("/storage/emulated/0")
+    @Volatile var roUser = ""
+    @Volatile var roPass = ""
+    @Volatile var ftps = false
+    @Volatile var ftpsRequire = false
+    @Volatile var idleMinutes = 0
+    @Volatile var storageOk = false
     val clients = AtomicInteger(0)
 
     private var server: ServerSocket? = null
@@ -61,6 +68,10 @@ object FtpServer {
     private fun acceptLoop(ss: ServerSocket) {
         while (running) {
             val s = try { ss.accept() } catch (e: Exception) { break }
+            if (Guard.isBanned(Guard.ipOf(s))) {
+                try { s.close() } catch (e: Exception) {}
+                continue
+            }
             if (sessions.size >= 8) {
                 try {
                     s.getOutputStream().write("421 Too many connections\r\n".toByteArray())
@@ -72,8 +83,14 @@ object FtpServer {
         }
     }
 
-    private class Session(val ctl: Socket) : Runnable {
-        private val out = ctl.getOutputStream()
+    private class Session(private val raw: Socket) : Runnable {
+        private var ctl: Socket = raw
+        private var out = raw.getOutputStream()
+        private var inp = BufferedReader(InputStreamReader(raw.getInputStream(), Charsets.UTF_8))
+        private var tlsOn = false
+        private var protP = false
+        private var roSession = false
+        private var connId = 0
         private var cwd = "/"
         private var gotUser = false
         private var authed = false
@@ -122,7 +139,7 @@ object FtpServer {
             pasv = null
             active = null
             return try {
-                val s: Socket
+                var s: Socket
                 if (ps != null) {
                     ps.soTimeout = 30000
                     s = ps.accept()
@@ -131,6 +148,12 @@ object FtpServer {
                     s.connect(aa, 15000)
                 } else return null
                 s.soTimeout = 60000
+                if (tlsOn && protP) {
+                    val ssl = FtpTls.context().socketFactory.createSocket(s, s.inetAddress.hostAddress, s.port, true) as SSLSocket
+                    ssl.useClientMode = false
+                    ssl.startHandshake()
+                    s = ssl
+                }
                 s
             } catch (e: Exception) {
                 null
@@ -142,6 +165,12 @@ object FtpServer {
         private fun transfer(block: (Socket) -> Unit) {
             if (pasv == null && active == null) {
                 reply("425 Use PASV or EPSV first")
+                return
+            }
+            if (ftpsRequire && !protP) {
+                reply("522 Use PROT P (TLS required)")
+                closePasv()
+                active = null
                 return
             }
             reply("150 Opening data connection")
@@ -166,7 +195,7 @@ object FtpServer {
             val m = f.lastModified()
             val date = if (Math.abs(now - m) < 180L * 24 * 3600 * 1000) monFmt.format(Date(m)) else oldFmt.format(Date(m))
             val perm = (if (f.isDirectory) "d" else "-") + (if (f.canRead()) "r" else "-") +
-                (if (f.canWrite() && allowWrite) "w" else "-") + (if (f.isDirectory) "x" else "-") + "r--r--"
+                (if (f.canWrite() && allowWrite && !roSession) "w" else "-") + (if (f.isDirectory) "x" else "-") + "r--r--"
             val size = if (f.isDirectory) 4096L else f.length()
             return "$perm   1 ftp ftp ${size.toString().padStart(12)} $date ${f.name}"
         }
@@ -208,7 +237,7 @@ object FtpServer {
         }
 
         private fun readOnly(): Boolean {
-            if (!allowWrite) {
+            if (!allowWrite || roSession) {
                 reply("550 Read-only mode")
                 return true
             }
@@ -216,11 +245,11 @@ object FtpServer {
         }
 
         override fun run() {
-            sessions.add(ctl)
+            sessions.add(raw)
             clients.incrementAndGet()
+            connId = Guard.register("FTP", raw)
             try {
-                ctl.soTimeout = 300000
-                val inp = BufferedReader(InputStreamReader(ctl.getInputStream(), Charsets.UTF_8))
+                raw.soTimeout = 300000
                 reply("220 Screen Cast FTP ready")
                 while (running) {
                     val line = inp.readLine() ?: break
@@ -240,16 +269,63 @@ object FtpServer {
             } catch (e: Exception) {
             } finally {
                 closePasv()
-                sessions.remove(ctl)
+                sessions.remove(raw)
+                Guard.unregister(connId)
                 clients.decrementAndGet()
                 try { ctl.close() } catch (e: Exception) {}
+                try { raw.close() } catch (e: Exception) {}
             }
         }
 
         /** يرجع false لو لازم تتقفل الجلسة */
         private fun handle(cmd: String, arg: String): Boolean {
             when (cmd) {
+                "AUTH" -> {
+                    val a = arg.uppercase()
+                    if (!ftps) {
+                        reply("502 TLS not enabled")
+                    } else if (a != "TLS" && a != "TLS-C" && a != "SSL") {
+                        reply("504 Unsupported")
+                    } else if (tlsOn) {
+                        reply("503 Already secured")
+                    } else {
+                        try {
+                            val ctx = FtpTls.context()
+                            reply("234 Proceed with negotiation")
+                            val ssl = ctx.socketFactory.createSocket(raw, raw.inetAddress.hostAddress, raw.port, true) as SSLSocket
+                            ssl.useClientMode = false
+                            ssl.startHandshake()
+                            ctl = ssl
+                            out = ssl.getOutputStream()
+                            inp = BufferedReader(InputStreamReader(ssl.getInputStream(), Charsets.UTF_8))
+                            tlsOn = true
+                        } catch (e: Exception) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                "PBSZ" -> {
+                    if (tlsOn) reply("200 PBSZ=0") else reply("503 Use AUTH TLS first")
+                    return true
+                }
+                "PROT" -> {
+                    if (!tlsOn) {
+                        reply("503 Use AUTH TLS first")
+                    } else if (arg.uppercase() == "P") {
+                        protP = true
+                        reply("200 Protection level set to Private")
+                    } else if (arg.uppercase() == "C") {
+                        protP = false
+                        reply("200 Protection level set to Clear")
+                    } else reply("504 Unsupported")
+                    return true
+                }
                 "USER" -> {
+                    if (ftpsRequire && !tlsOn) {
+                        reply("534 Use AUTH TLS first")
+                        return true
+                    }
                     gotUser = true
                     authed = false
                     userTry = arg
@@ -257,19 +333,25 @@ object FtpServer {
                     return true
                 }
                 "PASS" -> {
-                    if (gotUser && userTry == user && arg == pass && user.isNotEmpty()) {
+                    val ip = Guard.ipOf(raw)
+                    val okMain = gotUser && user.isNotEmpty() && userTry == user && arg == pass
+                    val okRo = gotUser && !okMain && roUser.isNotEmpty() && userTry == roUser && arg == roPass
+                    if (okMain || okRo) {
                         authed = true
-                        reply("230 Logged in")
+                        roSession = okRo
+                        Guard.ok(ip)
+                        reply(if (okRo) "230 Logged in (read-only)" else "230 Logged in")
                     } else {
                         fails++
+                        val banned = Guard.fail(ip)
                         Thread.sleep(1000)
                         reply("530 Login incorrect")
-                        if (fails >= 5) return false
+                        if (fails >= 5 || banned) return false
                     }
                     return true
                 }
                 "FEAT" -> {
-                    reply("211-Features:\r\n UTF8\r\n SIZE\r\n MDTM\r\n REST STREAM\r\n EPSV\r\n MLST type*;size*;modify*;\r\n211 End")
+                    reply("211-Features:\r\n" + (if (ftps) " AUTH TLS\r\n PBSZ\r\n PROT\r\n" else "") + " UTF8\r\n SIZE\r\n MDTM\r\n REST STREAM\r\n EPSV\r\n MLST type*;size*;modify*;\r\n211 End")
                     return true
                 }
                 "OPTS" -> { reply("200 OK"); return true }

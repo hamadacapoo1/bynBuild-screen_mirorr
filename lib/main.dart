@@ -3,12 +3,22 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'config.dart';
 
 void main() => runApp(const App());
 
 /// المميزات الجديدة اللي بتظهر في التطبيق (وفي ملف WHATS_NEW.txt للنسخ على رسالة الـ commit)
 const List<String> kWhatsNew = [
+  'مدير ملفات في المتصفح (/files): تصفح وتحميل ورفع وتشغيل فيديو وصور وصوت من التاب',
+  'جودة العرض: اقتصادي / متوازن / عالي وبتتغير فورًا، مع تحكم في الإطارات',
+  'QR Code لعنوان العرض بدل كتابته',
+  'مجلد مشاركة محدد ويوزر قراءة فقط لـ FTP والملفات',
+  'تشفير FTPS اختياري (AUTH TLS) مع خيار إجبار التشفير',
+  'قائمة الأجهزة المتصلة مع طرد وحظر 15 دقيقة، وحظر تلقائي بعد محاولات دخول غلط كتير',
+  'إيقاف تلقائي لو مفيش أجهزة متصلة، وتعتيم شاشة التاب أثناء العرض',
+  'زر "عرض الشاشة" في لوحة الإعدادات السريعة',
+  'لقطة شاشة وتسجيل فيديو من المتصفح، ومزامنة الحافظة بين التلفزيون والتاب',
   'مشاركة ملفات الجهاز عبر FTP: شغّل السيرفر وادخل من الكمبيوتر أو أي جهاز على نفس الشبكة',
   'أيقونة جديدة للبرنامج: شاشة تلفزيون وموجات كاست ومؤشر ماوس، بتناسب فكرة التطبيق',
 ];
@@ -87,6 +97,15 @@ class _HomeState extends State<Home> {
   int ftpPort = 2121;
   String ftpErr = '';
   final ftpPortCtl = TextEditingController(text: '2121');
+  int preset = 720;
+  int idleMin = 0;
+  bool dimPref = false;
+  String shareRoot = '';
+  bool ftpsPref = false;
+  bool ftpsReq = false;
+  final roUserCtl = TextEditingController();
+  final roPassCtl = TextEditingController();
+  List<Map<String, dynamic>> conns = [];
 
   @override
   void initState() {
@@ -102,6 +121,8 @@ class _HomeState extends State<Home> {
     userCtl.dispose();
     passCtl.dispose();
     ftpPortCtl.dispose();
+    roUserCtl.dispose();
+    roPassCtl.dispose();
     super.dispose();
   }
 
@@ -119,6 +140,15 @@ class _HomeState extends State<Home> {
       ftpWrite = f?['write'] != false;
       ftpPort = (f?['port'] as int?) ?? 2121;
       ftpPortCtl.text = '$ftpPort';
+      final st = await ch.invokeMapMethod<String, dynamic>('getSettings');
+      preset = (st?['preset'] as int?) ?? 720;
+      idleMin = (st?['idleMin'] as int?) ?? 0;
+      dimPref = st?['dim'] == true;
+      shareRoot = (st?['shareRoot'] as String?) ?? '';
+      ftpsPref = st?['ftps'] == true;
+      ftpsReq = st?['ftpsReq'] == true;
+      roUserCtl.text = (st?['roUser'] as String?) ?? '';
+      roPassCtl.text = (st?['roPass'] as String?) ?? '';
     } catch (_) {}
   }
 
@@ -441,6 +471,9 @@ class _HomeState extends State<Home> {
         ftpClients = (m['ftpClients'] as int?) ?? 0;
         ftpErr = (m['ftpErr'] as String?) ?? '';
         storageOk = m['storage'] == true;
+        conns = ((m['conns'] as List?) ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
         if (ftpRun) ftpPort = (m['ftpPort'] as int?) ?? ftpPort;
       });
     } catch (_) {}
@@ -533,6 +566,146 @@ class _HomeState extends State<Home> {
     } catch (_) {
       snack('مقدرتش أفتح إعدادات الملفات');
     }
+  }
+
+  Future<void> setPref(String k, dynamic v) async {
+    try {
+      final r = await ch.invokeMethod<String>('setSetting', {'k': k, 'v': v});
+      if (r == 'perm') {
+        snack('اسمح للتطبيق بالظهور فوق التطبيقات الأخرى، وبعدين شغّل الخيار تاني');
+        if (k == 'dim' && mounted) setState(() => dimPref = false);
+      }
+    } on PlatformException {
+      snack('تعذر حفظ الإعداد');
+    }
+  }
+
+  Future<void> saveRo() async {
+    final u = roUserCtl.text.trim();
+    final p = roPassCtl.text;
+    if (u.isEmpty && p.isEmpty) {
+      try {
+        await ch.invokeMethod('setRo', {'user': '', 'pass': ''});
+      } catch (_) {}
+      snack('اتلغى يوزر القراءة فقط');
+      return;
+    }
+    if (u.isEmpty || u.contains(':') || p.length < 6) {
+      snack('يوزر القراءة: اسم صحيح وباسورد 6 على الأقل');
+      return;
+    }
+    if (u == userCtl.text.trim()) {
+      snack('لازم يكون مختلف عن اليوزر الأساسي');
+      return;
+    }
+    try {
+      await ch.invokeMethod('setRo', {'user': u, 'pass': p});
+      snack('تم حفظ يوزر القراءة فقط');
+    } on PlatformException {
+      snack('تعذر الحفظ');
+    }
+  }
+
+  Future<void> kick(int id, bool ban) async {
+    try {
+      await ch.invokeMethod('kick', {'id': id, 'ban': ban});
+    } catch (_) {}
+    await refresh();
+  }
+
+  Future<void> clearBans() async {
+    try {
+      await ch.invokeMethod('clearBans');
+    } catch (_) {}
+    snack('اتلغى كل الحظر');
+  }
+
+  Future<void> pickShareFolder() async {
+    if (!storageOk) {
+      snack('اسمح للتطبيق بالوصول لكل الملفات الأول');
+      return;
+    }
+    String path = shareRoot;
+    String top = '';
+    String parent = '';
+    List<String> dirs = [];
+    bool started = false;
+    final res = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setS) {
+        Future<void> load(String p) async {
+          try {
+            final m = await ch
+                .invokeMapMethod<String, dynamic>('listDirs', {'path': p});
+            if (m == null) return;
+            setS(() {
+              path = m['path'] as String;
+              top = m['top'] as String;
+              parent = (m['parent'] as String?) ?? '';
+              dirs = ((m['dirs'] as List?) ?? []).map((e) => '$e').toList();
+            });
+          } catch (_) {}
+        }
+
+        if (!started) {
+          started = true;
+          load(path);
+        }
+        return AlertDialog(
+          title: const Text('اختار مجلد المشاركة'),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 360,
+            child: Column(children: [
+              Text(path,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(fontSize: 12)),
+              const Divider(),
+              Expanded(
+                child: ListView(children: [
+                  if (path != top && parent.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.arrow_upward),
+                      title: const Text('لفوق'),
+                      onTap: () => load(parent),
+                    ),
+                  for (final d in dirs)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.folder_outlined),
+                      title: Text(d, textDirection: TextDirection.ltr),
+                      onTap: () => load('$path/$d'),
+                    ),
+                ]),
+              ),
+            ]),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('إلغاء')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, ''),
+                child: const Text('كل الذاكرة')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, path),
+                child: const Text('اختيار هذا المجلد')),
+          ],
+        );
+      }),
+    );
+    if (res == null) return;
+    await setPref('shareRoot', res);
+    if (mounted) setState(() => shareRoot = res);
+  }
+
+  String since(dynamic ms) {
+    final t = DateTime.fromMillisecondsSinceEpoch((ms as num).toInt());
+    final d = DateTime.now().difference(t);
+    if (d.inMinutes < 1) return 'أقل من دقيقة';
+    if (d.inHours < 1) return '${d.inMinutes} دقيقة';
+    return '${d.inHours} ساعة';
   }
 
   Widget section(IconData icon, String title, Widget child) {
@@ -673,6 +846,31 @@ class _HomeState extends State<Home> {
                       : 'الصوت مش متاح (محتاج أندرويد 10+ وإذن الميكروفون)'),
                 ),
               ]),
+              const SizedBox(height: 8),
+              if (ip != null)
+                Center(
+                  child: Container(
+                    color: Colors.white,
+                    padding: const EdgeInsets.all(8),
+                    child: QrImageView(
+                      data: httpRun ? 'http://$ip:8080' : 'https://$ip:$port',
+                      size: 150,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                ),
+              if (ip != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Center(
+                    child: Text('امسح الكود بالموبايل أو الكمبيوتر',
+                        style: TextStyle(color: Colors.white.withAlpha(150))),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Text('مدير الملفات: ${httpRun ? 'http://$ip:8080' : 'https://$ip:$port'}/files',
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(color: Colors.white.withAlpha(170))),
               const SizedBox(height: 8),
               Text('هيطلب منك اليوزر والباسورد: ${userCtl.text}',
                   style: TextStyle(color: Colors.white.withAlpha(170))),
@@ -905,6 +1103,75 @@ class _HomeState extends State<Home> {
               } catch (_) {}
             },
           ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.folder_open),
+            title: const Text('مجلد المشاركة'),
+            subtitle: Text(
+                shareRoot.isEmpty ? 'كل ذاكرة الجهاز' : shareRoot,
+                textDirection: TextDirection.ltr),
+            trailing: TextButton(
+                onPressed: pickShareFolder, child: const Text('تغيير')),
+          ),
+          const Divider(),
+          const Text('يوزر قراءة فقط (اختياري): يشوف ويحمّل من غير تعديل',
+              style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: roUserCtl,
+            textDirection: TextDirection.ltr,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(
+              labelText: 'يوزر القراءة فقط',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: roPassCtl,
+            textDirection: TextDirection.ltr,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(
+              labelText: 'باسورد القراءة فقط (6 على الأقل)',
+              border: OutlineInputBorder(),
+            ),
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton(onPressed: saveRo, child: const Text('حفظ')),
+          ),
+          const Text(
+              'ليوزر القراءة فقط: ادخل على FTP أو على صفحة /files في متصفح العرض.',
+              style: TextStyle(fontSize: 13)),
+          const Divider(),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('تشفير FTPS (AUTH TLS)'),
+            subtitle: const Text(
+                'يخلي FileZilla وغيره يشفّر اليوزر والباسورد والملفات. بيستخدم نفس شهادة HTTPS (هيطلب موافقة مرة).'),
+            value: ftpsPref,
+            onChanged: (v) async {
+              setState(() {
+                ftpsPref = v;
+                if (!v) ftpsReq = false;
+              });
+              await setPref('ftps', v);
+              if (!v) await setPref('ftpsReq', false);
+            },
+          ),
+          if (ftpsPref)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('إجبار التشفير'),
+              subtitle: const Text('يرفض أي اتصال FTP من غير تشفير'),
+              value: ftpsReq,
+              onChanged: (v) async {
+                setState(() => ftpsReq = v);
+                await setPref('ftpsReq', v);
+              },
+            ),
           const SizedBox(height: 4),
           Text('بيستخدم نفس اليوزر والباسورد اللي فوق في قسم العرض.',
               style: TextStyle(color: Colors.white.withAlpha(150))),
@@ -915,6 +1182,97 @@ class _HomeState extends State<Home> {
             label: Text(ftpBusy ? 'جاري التشغيل...' : 'تشغيل FTP'),
           ),
         ],
+      ],
+    );
+
+    final Widget connsBody = conns.isEmpty
+        ? Text('مفيش أجهزة متصلة دلوقتي',
+            style: TextStyle(color: Colors.white.withAlpha(170)))
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final c in conns)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(c['kind'] == 'FTP'
+                      ? Icons.folder_shared_outlined
+                      : Icons.tv),
+                  title: Text('${c['ip']}', textDirection: TextDirection.ltr),
+                  subtitle: Text('${c['kind']} • من ${since(c['since'])}'),
+                  trailing: PopupMenuButton<String>(
+                    onSelected: (v) => kick(c['id'] as int, v == 'ban'),
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'kick', child: Text('طرد')),
+                      PopupMenuItem(
+                          value: 'ban', child: Text('طرد وحظر 15 دقيقة')),
+                    ],
+                  ),
+                ),
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: TextButton(
+                    onPressed: clearBans,
+                    child: const Text('إلغاء كل الحظر')),
+              ),
+            ],
+          );
+
+    final Widget advBody = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('جودة العرض', style: TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 540, label: Text('اقتصادي')),
+            ButtonSegment(value: 720, label: Text('متوازن')),
+            ButtonSegment(value: 1080, label: Text('عالي')),
+          ],
+          selected: {preset},
+          onSelectionChanged: (v) async {
+            setState(() => preset = v.first);
+            await setPref('preset', v.first);
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+            'اقتصادي (540p) للواي فاي الضعيف، متوازن (720p)، عالي (1080p) للتلفزيونات الكبيرة. بيتغير فورًا والعرض شغال.',
+            style: TextStyle(color: Colors.white.withAlpha(150), fontSize: 13)),
+        const Divider(height: 24),
+        Row(children: [
+          const Expanded(child: Text('إيقاف تلقائي لو مفيش أجهزة متصلة')),
+          DropdownButton<int>(
+            value: idleMin,
+            items: const [
+              DropdownMenuItem(value: 0, child: Text('مقفول')),
+              DropdownMenuItem(value: 5, child: Text('5 دقايق')),
+              DropdownMenuItem(value: 15, child: Text('15 دقيقة')),
+              DropdownMenuItem(value: 30, child: Text('30 دقيقة')),
+              DropdownMenuItem(value: 60, child: Text('ساعة')),
+            ],
+            onChanged: (v) async {
+              if (v == null) return;
+              setState(() => idleMin = v);
+              await setPref('idleMin', v);
+            },
+          ),
+        ]),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('تعتيم شاشة التاب أثناء العرض'),
+          subtitle: const Text(
+              'بيخفض إضاءة التاب لأقل درجة لتوفير البطارية والعرض كمان شغال. محتاج إذن "الظهور فوق التطبيقات"، وبعض الأجهزة ممكن تتجاهله.'),
+          value: dimPref,
+          onChanged: (v) async {
+            setState(() => dimPref = v);
+            await setPref('dim', v);
+          },
+        ),
+        const SizedBox(height: 4),
+        Text(
+            'تلميح: ضيف زر "عرض الشاشة" في لوحة الإعدادات السريعة (اسحب من فوق ← قلم التعديل) عشان تبدأ العرض بضغطة من غير ما تفتح التطبيق. لازم اليوزر والباسورد يكونوا محفوظين.',
+            style: TextStyle(color: Colors.white.withAlpha(150), fontSize: 13)),
       ],
     );
 
@@ -964,6 +1322,8 @@ class _HomeState extends State<Home> {
               ],
             ),
           ),
+          section(Icons.devices, 'الأجهزة المتصلة', connsBody),
+          section(Icons.tune, 'إعدادات متقدمة', advBody),
           section(
             Icons.folder_shared_outlined,
             'مشاركة الملفات عبر FTP',

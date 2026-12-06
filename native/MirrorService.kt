@@ -21,6 +21,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.net.wifi.WifiManager
 import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.View
 import android.os.PowerManager
 import android.annotation.TargetApi
 import android.util.Base64
@@ -101,6 +105,28 @@ class MirrorService : Service() {
         @Volatile
         var targetShort = 720
 
+        @Volatile
+        var jpegQuality = 80
+
+        @Volatile
+        var maxFps = 24
+
+        @Volatile
+        var idleMinutes = 0
+
+        @Volatile
+        var inst: MirrorService? = null
+
+        /** 540 = اقتصادي، 720 = متوازن، 1080 = عالي. بيتطبق فورًا حتى والعرض شغال. */
+        fun applyPreset(short: Int) {
+            when {
+                short <= 540 -> { targetShort = 540; jpegQuality = 55; maxFps = 12 }
+                short <= 720 -> { targetShort = 720; jpegQuality = 78; maxFps = 24 }
+                else -> { targetShort = 1080; jpegQuality = 88; maxFps = 30 }
+            }
+            inst?.reconfigure()
+        }
+
 
         /** بيتضاف لآخر الصفحة في وضع الكاست التفاعلي. @@PIN@@ بيتبدل بالـ PIN بعد ما اليوزر والباسورد يتأكدوا. */
         const val CAST_SNIPPET = """<script>
@@ -162,6 +188,8 @@ body.cast #t{opacity:.12}
 <button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button><button id="bn">الإشعارات</button><button id="bt">إعدادات سريعة</button>
 <input id="tx" type="text" placeholder="اكتب نص"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
 <button id="bq">الجودة</button>
+<button id="bsh">لقطة شاشة</button><button id="brec">تسجيل</button><button id="bfl">ملفات الجهاز</button>
+<button id="bcs">حافظة التلفزيون←التاب</button><button id="bcg">حافظة التاب←التلفزيون</button>
 <button id="bo">الدوران</button>
 <button id="bl">اللغة: عربي</button>
 <button id="ba">الصوت: مغلق</button>
@@ -218,9 +246,9 @@ try{var sl=localStorage.getItem('lg');if(sl==='en'||sl==='ar'){lang=sl}}catch(x)
 setLang(lang);
 P.addEventListener('click',function(e){if(e.target.tagName==='BUTTON'){e.target.blur()}});
 q('t').onclick=function(){P.classList.toggle('k')};
-function setQ(n){qv=n;q('bq').textContent='الجودة: '+n+(n===720?' (للتلفزيون)':' (أوضح)')}
+function setQ(n){qv=n;q('bq').textContent='الجودة: '+(n<=540?'اقتصادي':n<=720?'متوازن':'عالي')+' ('+n+')'}
 setQ(qv);
-q('bq').onclick=function(){var n=(qv===1080)?720:1080;call('q','&v='+n,function(r){if(r==='ok'){setQ(n)}else{say(r)}})};
+q('bq').onclick=function(){var n=(qv<=540)?720:(qv<=720)?1080:540;call('q','&v='+n,function(r){if(r==='ok'){setQ(n)}else{say(r)}})};
 var rv='@@R@@';
 function setR(m){rv=m;q('bo').textContent='الدوران: '+(m==='land'?'أفقي':(m==='port'?'طولي':'تلقائي'))}
 setR(rv);
@@ -256,6 +284,22 @@ if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
 var m=mk(e);if(m===null)return;
 e.preventDefault();var t=q('tx');t.setRangeText(m,t.selectionStart,t.selectionEnd,'end')};
 q('bf').onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}};
+q('bsh').onclick=function(){var a=document.createElement('a');a.href='/shot';a.download='screen.jpg';document.body.appendChild(a);a.click();document.body.removeChild(a)};
+q('bfl').onclick=function(){window.open('/files','_blank')};
+q('bcs').onclick=function(){var t=q('tx').value;if(!t){msg('اكتب النص في خانة الكتابة الأول');return}call('clipset','&v='+encodeURIComponent(t),function(r){if(r==='ok'){msg('اتنسخ لحافظة الجهاز')}else{say(r)}})};
+q('bcg').onclick=function(){call('clipget','',function(r){if(r.indexOf('ok\n')===0){q('tx').value=r.substring(3);msg('اتنقل نص الحافظة لخانة الكتابة')}else{say(r)}})};
+var rec=null,rcv=null,rti=0,chunks=[];
+q('brec').onclick=function(){
+if(rec){rec.stop();return}
+if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){msg('متصفح التلفزيون مبيدعمش التسجيل، استخدم متصفح الكمبيوتر');return}
+var w=v.naturalWidth,h=v.naturalHeight;if(!w){msg('مفيش صورة لسه');return}
+rcv=document.createElement('canvas');rcv.width=w;rcv.height=h;var cx=rcv.getContext('2d');
+rti=setInterval(function(){try{if(v.naturalWidth&&rcv.width!==v.naturalWidth){rcv.width=v.naturalWidth;rcv.height=v.naturalHeight}cx.drawImage(v,0,0,rcv.width,rcv.height)}catch(e){}},66);
+var cs=rcv.captureStream(15);
+try{rec=new MediaRecorder(cs,{mimeType:'video/webm'})}catch(e){try{rec=new MediaRecorder(cs)}catch(e2){clearInterval(rti);msg('التسجيل مش مدعوم');return}}
+chunks=[];rec.ondataavailable=function(e){if(e.data&&e.data.size){chunks.push(e.data)}};
+rec.onstop=function(){clearInterval(rti);var b=new Blob(chunks,{type:'video/webm'});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='screen.webm';document.body.appendChild(a);a.click();document.body.removeChild(a);rec=null;q('brec').textContent='تسجيل';q('brec').className=''};
+rec.start(1000);q('brec').textContent='إيقاف التسجيل';q('brec').className='on'};
 var ac=null,aOn=false,aId=0,nextT=0,pend=new Uint8Array(0),AC=window.AudioContext||window.webkitAudioContext;
 function aStop(m){aOn=false;aId++;pend=new Uint8Array(0);q('ba').className='';q('ba').textContent='الصوت: مغلق';if(m){msg(m)}}
 function aFeed(u8){
@@ -412,6 +456,8 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         val spAuth = getSharedPreferences("auth", Context.MODE_PRIVATE)
         httpMode = spAuth.getBoolean("http", false)
         castHome = spAuth.getBoolean("cast", false)
+        applyPreset(spAuth.getInt("preset", 720))
+        idleMinutes = spAuth.getInt("idleMin", 0)
         if (authUser.isEmpty() || authPass.isEmpty()) {
             authUser = spAuth.getString("u", "") ?: ""
             authPass = spAuth.getString("p", "") ?: ""
@@ -441,6 +487,23 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             acquireLocks()
             running = true
             err = ""
+            inst = this
+            if (spAuth.getBoolean("dim", false)) setDim(true)
+            thread(isDaemon = true) {
+                var idleSince = System.currentTimeMillis()
+                while (alive) {
+                    try { Thread.sleep(10000) } catch (e: Exception) {}
+                    val m = idleMinutes
+                    if (m <= 0 || clients.get() > 0) {
+                        idleSince = System.currentTimeMillis()
+                        continue
+                    }
+                    if (System.currentTimeMillis() - idleSince > m * 60_000L) {
+                        stopSelf()
+                        break
+                    }
+                }
+            }
         } catch (e: Exception) {
             err = (e.message ?: e.javaClass.simpleName)
             stopSelf()
@@ -536,12 +599,57 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         old?.close()
     }
 
+    fun reconfigure() {
+        handler?.post {
+            try { configure() } catch (e: Exception) {}
+        }
+    }
+
+    private var dimView: View? = null
+
+    /** بيخفّض إضاءة شاشة التاب لأقل درجة والعرض شغال (محتاج إذن الظهور فوق التطبيقات، وبعض الأجهزة ممكن تتجاهله). */
+    fun setDim(on: Boolean) {
+        Handler(Looper.getMainLooper()).post {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                if (on) {
+                    if (dimView != null) return@post
+                    if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) return@post
+                    val v = View(this)
+                    val type = if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else 2002
+                    val lp = WindowManager.LayoutParams(
+                        1, 1, type,
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                        PixelFormat.TRANSLUCENT
+                    )
+                    lp.gravity = Gravity.TOP or Gravity.START
+                    lp.screenBrightness = 0.01f
+                    wm.addView(v, lp)
+                    dimView = v
+                } else {
+                    dimView?.let { wm.removeView(it) }
+                    dimView = null
+                }
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private var lastFrameAt = 0L
     private var frameBmp: Bitmap? = null
 
     private fun onImage(r: ImageReader) {
         var img: Image? = null
         try {
             img = r.acquireLatestImage() ?: return
+            val fps = maxFps
+            if (fps in 1..59) {
+                val wait = 1000L / fps - (System.currentTimeMillis() - lastFrameAt)
+                if (wait in 1..200) Thread.sleep(wait)
+            }
+            lastFrameAt = System.currentTimeMillis()
             val p = img.planes[0]
             val rowPixels = p.rowStride / p.pixelStride
             var full = frameBmp
@@ -553,7 +661,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             full!!.copyPixelsFromBuffer(p.buffer)
             val bmp = if (rowPixels != img.width) Bitmap.createBitmap(full, 0, 0, img.width, img.height) else full
             val out = ByteArrayOutputStream(128 * 1024)
-            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, out)
             latest = out.toByteArray()
             frameId++
             if (bmp !== full) bmp.recycle()
@@ -771,26 +879,49 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         try {
             s.tcpNoDelay = true
             s.soTimeout = 10000
-            val ins = s.getInputStream().bufferedReader()
-            val first = ins.readLine() ?: return
+            val ip = Guard.ipOf(s)
+            if (Guard.isBanned(ip)) return
+            val ins = java.io.BufferedInputStream(s.getInputStream(), 16384)
+            val first = readHttpLine(ins) ?: return
             var authHeader: String? = null
+            var range: String? = null
+            var clen = -1L
+            var sc = false
             while (true) {
-                val l = ins.readLine() ?: break
+                val l = readHttpLine(ins) ?: break
                 if (l.isEmpty()) break
-                if (l.startsWith("authorization:", ignoreCase = true)) {
+                val low = l.lowercase()
+                if (low.startsWith("authorization:")) {
                     authHeader = l.substring(14).trim()
+                } else if (low.startsWith("range:")) {
+                    range = l.substring(6).trim()
+                } else if (low.startsWith("content-length:")) {
+                    clen = l.substring(15).trim().toLongOrNull() ?: -1L
+                } else if (low.startsWith("x-sc:")) {
+                    sc = true
                 }
             }
-            val path = first.split(" ").getOrNull(1) ?: "/"
+            val parts = first.split(" ")
+            val method = parts.getOrNull(0) ?: "GET"
+            val path = parts.getOrNull(1) ?: "/"
             val os = BufferedOutputStream(s.getOutputStream())
-            val verdict = checkAuth(authHeader)
-            if (verdict != 0) {
-                denyAuth(os, verdict)
-                return
+            val roMode = path.startsWith("/files") && matchesRo(authHeader)
+            if (!roMode) {
+                val verdict = checkAuth(authHeader)
+                if (verdict != 0) {
+                    if (verdict == 2) Guard.fail(ip)
+                    denyAuth(os, verdict)
+                    return
+                }
             }
+            Guard.ok(ip)
             s.soTimeout = 0
-            if (path.startsWith("/stream")) {
-                stream(os)
+            if (path.startsWith("/files")) {
+                WebFiles.handle(method, path, os, ins, range, clen, sc, roMode)
+            } else if (path.startsWith("/shot")) {
+                shot(os)
+            } else if (path.startsWith("/stream")) {
+                stream(os, s)
             } else if (path.startsWith("/audio")) {
                 audioStream(os)
             } else if (path.startsWith("/ctl")) {
@@ -937,9 +1068,13 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
                 }
             )
             "q" -> {
-                targetShort = if ((q["v"]?.toIntOrNull() ?: 720) <= 720) 720 else 1080
-                configure()
+                applyPreset(q["v"]?.toIntOrNull() ?: 720)
                 true
+            }
+            "clipset" -> svc.setClip(q["v"] ?: "")
+            "clipget" -> {
+                val t = svc.getClip()
+                if (t == null) false else return "ok\n" + t.take(5000)
             }
             else -> false
         }
@@ -956,8 +1091,9 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         os.flush()
     }
 
-    private fun stream(os: BufferedOutputStream) {
+    private fun stream(os: BufferedOutputStream, sock: Socket) {
         clients.incrementAndGet()
+        val connId = Guard.register("عرض", sock)
         try {
             os.write(
                 ("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n" +
@@ -985,13 +1121,60 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             }
         } catch (e: Exception) {
         } finally {
+            Guard.unregister(connId)
             clients.decrementAndGet()
         }
+    }
+
+    private fun shot(os: BufferedOutputStream) {
+        val f = latest
+        if (f == null) {
+            os.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+        } else {
+            os.write(
+                ("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\n" +
+                    "Content-Disposition: attachment; filename=\"screen_" + System.currentTimeMillis() + ".jpg\"\r\n" +
+                    "Content-Length: " + f.size + "\r\nConnection: close\r\n\r\n").toByteArray()
+            )
+            os.write(f)
+        }
+        os.flush()
+    }
+
+    private fun readHttpLine(ins: InputStream): String? {
+        val sb = StringBuilder()
+        var n = 0
+        while (n < 8192) {
+            val b = ins.read()
+            if (b < 0) return if (n == 0) null else sb.toString()
+            if (b == 10) break
+            if (b != 13) sb.append(b.toChar())
+            n++
+        }
+        return sb.toString()
+    }
+
+    private fun matchesRo(header: String?): Boolean {
+        val ru = FtpServer.roUser
+        val rp = FtpServer.roPass
+        if (ru.isEmpty() || rp.isEmpty() || header == null || !header.startsWith("Basic ", ignoreCase = true)) return false
+        val decoded = try {
+            String(Base64.decode(header.substring(6).trim(), Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            return false
+        }
+        val i = decoded.indexOf(':')
+        if (i < 0) return false
+        val okU = sameBytes(decoded.substring(0, i), ru)
+        val okP = sameBytes(decoded.substring(i + 1), rp)
+        return okU && okP
     }
 
     override fun onDestroy() {
         alive = false
         running = false
+        inst = null
+        setDim(false)
         audioOn = false
         try { audioRec?.stop() } catch (e: Exception) {}
         try { audioRec?.release() } catch (e: Exception) {}
