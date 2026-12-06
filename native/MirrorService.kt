@@ -46,38 +46,47 @@ class MirrorService : Service() {
         var pin = ""
         const val PORT = 8080
 
+        @Volatile
+        var targetShort = 1080
+
         const val PAGE = """<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Screen</title><style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif;color:#fff}
 #v{width:100vw;height:100vh;object-fit:contain;display:block;touch-action:none;user-select:none;-webkit-user-select:none}
-#m{position:fixed;top:8px;right:8px;z-index:9;width:40px;height:40px;border-radius:20px;border:0;background:rgba(40,40,40,.85);color:#fff;font-size:20px;cursor:pointer}
-#p{position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:8;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center;background:rgba(20,20,20,.88);padding:8px 12px;border-radius:12px;max-width:80vw}
-#p button,#p input{font-size:15px;padding:8px 12px;border-radius:8px;border:0}
-#p button{background:#3d5afe;color:#fff;cursor:pointer}
-#p input{background:#eee;color:#000;width:90px}
-#s{font-size:14px;color:#ffcc80;width:100%;text-align:center}
-.on{background:#2e7d32!important}
+#p{position:fixed;left:0;top:50%;transform:translate(-100%,-50%);z-index:8;width:170px;opacity:.6;transition:transform .2s ease,opacity .2s ease}
+#p:hover,#p:focus-within,#p.o,#p.k{transform:translate(0,-50%);opacity:1}
+#i{display:flex;flex-direction:column;gap:6px;align-items:stretch;max-height:96vh;overflow-y:auto;box-sizing:border-box;background:rgba(20,20,20,.18);padding:8px 10px;border-radius:0 12px 12px 0}
+#t{position:absolute;left:100%;top:50%;margin-top:-26px;width:16px;height:52px;background:rgba(61,90,254,.4);border-radius:0 8px 8px 0;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none;-webkit-user-select:none}
+#t:before{content:'\25B8'}
+#p:hover #t:before,#p:focus-within #t:before,#p.o #t:before,#p.k #t:before{content:'\25C2'}
+#p button,#p input{font-size:15px;padding:8px 10px;border-radius:8px;border:0;width:100%;box-sizing:border-box}
+#p button{background:rgba(61,90,254,.5);color:#fff;cursor:pointer;text-shadow:0 0 3px #000}
+#p input{background:rgba(255,255,255,.55);color:#000}
+#s{font-size:13px;color:#ffcc80;text-align:center;text-shadow:0 0 3px #000}
+#s:empty{display:none}
+.on{background:rgba(46,125,50,.75)!important}
 </style></head><body>
 <img id="v" src="/stream" alt="">
-<button id="m" title="القائمة">&#9776;</button>
-<div id="p">
+<div id="p"><div id="i">
 <input id="pin" type="tel" placeholder="PIN" maxlength="4">
 <button id="bc">تفعيل التحكم</button>
 <button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button>
-<input id="tx" type="text" placeholder="اكتب نص" style="width:150px"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
+<input id="tx" type="text" placeholder="اكتب نص"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
+<button id="bq">الجودة</button>
+<button id="bo">الدوران</button>
 <button id="bl">اللغة: عربي</button>
 <button id="bf">ملء الشاشة</button>
 <div id="s"></div>
-</div>
+</div><div id="t"></div></div>
 <script>
-var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0,lang='ar';
+var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0,lang='ar',qv=@@Q@@;
 function q(i){return document.getElementById(i)}
-function msg(t){S.textContent=t||''}
+var mt=0;
+function msg(t){S.textContent=t||'';if(t){P.classList.add('o');clearTimeout(mt);mt=setTimeout(function(){P.classList.remove('o')},4000)}}
 function say(r){if(r==='ok'){msg('');return}msg(r==='badpin'?'رقم الـ PIN غلط':r==='locked'?'محاولات كتير، استنى نص دقيقة':r==='nosvc'?'خدمة التحكم مش مفعلة على الجهاز':'الجهاز ماقدرش ينفذ الأمر')}
 function call(a,extra,cb,eb){
 fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز');if(eb){eb()}})}
 v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};
 v.ondragstart=function(){return false};
-q('m').onclick=function(){P.style.display=(P.style.display==='none')?'flex':'none'};
 q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';msg('اكتب من الكيبورد مباشرة (بعد ما تضغط على خانة الكتابة في الجهاز)')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
 q('bb').onclick=function(){call('back')};
 q('bh').onclick=function(){call('home')};
@@ -107,13 +116,21 @@ q('bl').onclick=function(){setLang(lang==='ar'?'en':'ar')};
 try{var sl=localStorage.getItem('lg');if(sl==='en'||sl==='ar'){lang=sl}}catch(x){}
 setLang(lang);
 P.addEventListener('click',function(e){if(e.target.tagName==='BUTTON'){e.target.blur()}});
+q('t').onclick=function(){P.classList.toggle('k')};
+function setQ(n){qv=n;q('bq').textContent='الجودة: '+n+(n===720?' (أسرع)':' (أوضح)')}
+setQ(qv);
+q('bq').onclick=function(){var n=(qv===1080)?720:1080;call('q','&v='+n,function(r){if(r==='ok'){setQ(n)}else{say(r)}})};
+var rv='@@R@@';
+function setR(m){rv=m;q('bo').textContent='الدوران: '+(m==='land'?'أفقي':(m==='port'?'طولي':'تلقائي'))}
+setR(rv);
+q('bo').onclick=function(){var n=(rv==='auto')?'land':((rv==='land')?'port':'auto');call('rot','&v='+n,function(r){if(r==='ok'){setR(n)}else{say(r)}})};
 var kq=[],kb=false;
 function kpush(t,val){var l=kq[kq.length-1];if(t==='c'&&l&&l[0]==='c'){l[1]+=val}else{kq.push([t,val])}kpump()}
 function kpump(){
 if(kb||!kq.length)return;
 kb=true;
 var it=kq.shift(),a=(it[0]==='c')?'text':it[0],x=(it[0]==='c')?'&v='+encodeURIComponent(it[1]):'';
-call(a,x,function(r){kb=false;if(r==='ok'){msg('')}else{kq=[];if(r==='fail'){msg('مفيش خانة كتابة مفتوحة على الجهاز، اضغط على الخانة الأول')}else{say(r)}}kpump()},function(){kb=false;kq=[]})}
+call(a,x,function(r){kb=false;if(r==='ok'){msg('')}else{kq=[];if(r==='nofield'){msg('مفيش خانة كتابة مفتوحة على الجهاز، اضغط على الخانة الأول')}else if(r==='fail'){msg('الخانة دي ماقبلتش الكتابة، جرب خانة تانية')}else{say(r)}}kpump()},function(){kb=false;kq=[]})}
 document.addEventListener('keydown',function(e){
 if(!ctl||e.isComposing)return;
 var a=document.activeElement;
@@ -143,6 +160,7 @@ if(pts.length>60){var st=Math.ceil(pts.length/60),o=[];for(var i=0;i<pts.length;
 var s=pts.map(function(a){return a[0].toFixed(4)+','+a[1].toFixed(4)+','+Math.round(a[2])}).join(';');
 call('g','&p='+encodeURIComponent(s))}
 v.onpointerdown=function(e){
+var ae=document.activeElement;if(ae&&P.contains(ae)){ae.blur()}P.classList.remove('k');
 if(!ctl)return;
 var p=map(e);if(!p)return;
 g={t0:Date.now(),pts:[[p[0],p[1],0]],last:0};
@@ -271,9 +289,9 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         val m = realMetrics()
         val longEdge = max(m.widthPixels, m.heightPixels)
         val shortEdge = min(m.widthPixels, m.heightPixels)
-        // HD: short edge = 720 (e.g. 1280x720), long edge capped at 1920
-        var s = if (shortEdge > 720) 720f / shortEdge else 1f
-        if (longEdge * s > 1920f) s = 1920f / longEdge
+        // short edge = targetShort (720 fast / 1080 sharp), long edge capped at 2560
+        var s = if (shortEdge > targetShort) targetShort.toFloat() / shortEdge else 1f
+        if (longEdge * s > 2560f) s = 2560f / longEdge
         val w = (m.widthPixels * s).toInt() and 1.inv()
         val h = (m.heightPixels * s).toInt() and 1.inv()
         if (display != null && w == curW && h == curH) return
@@ -297,21 +315,27 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         old?.close()
     }
 
+    private var frameBmp: Bitmap? = null
+
     private fun onImage(r: ImageReader) {
         var img: Image? = null
         try {
             img = r.acquireLatestImage() ?: return
             val p = img.planes[0]
             val rowPixels = p.rowStride / p.pixelStride
-            val full = Bitmap.createBitmap(rowPixels, img.height, Bitmap.Config.ARGB_8888)
-            full.copyPixelsFromBuffer(p.buffer)
+            var full = frameBmp
+            if (full == null || full.width != rowPixels || full.height != img.height) {
+                full = Bitmap.createBitmap(rowPixels, img.height, Bitmap.Config.ARGB_8888)
+                frameBmp = full
+            }
+            p.buffer.rewind()
+            full!!.copyPixelsFromBuffer(p.buffer)
             val bmp = if (rowPixels != img.width) Bitmap.createBitmap(full, 0, 0, img.width, img.height) else full
-            val out = ByteArrayOutputStream(64 * 1024)
-            bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
+            val out = ByteArrayOutputStream(128 * 1024)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
             latest = out.toByteArray()
             frameId++
             if (bmp !== full) bmp.recycle()
-            full.recycle()
         } catch (e: Exception) {
         } finally {
             img?.close()
@@ -351,7 +375,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             } else if (path.startsWith("/ctl")) {
                 control(os, path)
             } else {
-                val body = PAGE.toByteArray()
+                val body = PAGE.replace("@@Q@@", targetShort.toString()).replace("@@R@@", RemoteControlService.rotMode).toByteArray()
                 os.write(
                     ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
                         body.size + "\r\nConnection: close\r\n\r\n").toByteArray()
@@ -415,6 +439,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         fails = 0
         val svc = RemoteControlService.instance ?: return "nosvc"
         val a = q["a"] ?: ""
+        if ((a == "text" || a == "del" || a == "enter") && !svc.hasInput()) return "nofield"
         val ok = when (a) {
             "check" -> true
             "g" -> svc.gesture(parsePts(q["p"] ?: ""))
@@ -422,6 +447,18 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             "text" -> svc.typeText(q["v"] ?: "", false)
             "del" -> svc.typeText("", true)
             "enter" -> svc.pressEnter()
+            "rot" -> svc.setOrientation(
+                when (q["v"]) {
+                    "land" -> "land"
+                    "port" -> "port"
+                    else -> "auto"
+                }
+            )
+            "q" -> {
+                targetShort = if ((q["v"]?.toIntOrNull() ?: 1080) <= 720) 720 else 1080
+                configure()
+                true
+            }
             else -> false
         }
         return if (ok) "ok" else "fail"
@@ -483,6 +520,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         reader = null
         projection = null
         latest = null
+        frameBmp = null
         clients.set(0)
         pin = ""
         super.onDestroy()
