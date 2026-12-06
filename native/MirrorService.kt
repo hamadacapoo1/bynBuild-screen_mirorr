@@ -33,6 +33,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.max
+import kotlin.math.min
 
 class MirrorService : Service() {
 
@@ -63,27 +64,72 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-
 <button id="bc">تفعيل التحكم</button>
 <button id="bb">رجوع</button><button id="bh">الرئيسية</button><button id="br">التطبيقات</button>
 <input id="tx" type="text" placeholder="اكتب نص" style="width:150px"><button id="bs">إرسال</button><button id="bd">مسح حرف</button>
+<button id="bl">اللغة: عربي</button>
 <button id="bf">ملء الشاشة</button>
 <div id="s"></div>
 </div>
 <script>
-var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0;
+var v=document.getElementById('v'),P=document.getElementById('p'),S=document.getElementById('s'),ctl=false,g=null,lw=0,lang='ar';
 function q(i){return document.getElementById(i)}
 function msg(t){S.textContent=t||''}
 function say(r){if(r==='ok'){msg('');return}msg(r==='badpin'?'رقم الـ PIN غلط':r==='locked'?'محاولات كتير، استنى نص دقيقة':r==='nosvc'?'خدمة التحكم مش مفعلة على الجهاز':'الجهاز ماقدرش ينفذ الأمر')}
-function call(a,extra,cb){
-fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز')})}
+function call(a,extra,cb,eb){
+fetch('/ctl?k='+encodeURIComponent(q('pin').value)+'&a='+a+(extra||'')).then(function(r){return r.text()}).then(function(t){if(cb){cb(t)}else{say(t)}}).catch(function(){msg('انقطع الاتصال بالجهاز');if(eb){eb()}})}
 v.onerror=function(){setTimeout(function(){v.src='/stream?'+Date.now()},1500)};
 v.ondragstart=function(){return false};
 q('m').onclick=function(){P.style.display=(P.style.display==='none')?'flex':'none'};
-q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';msg('')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
+q('bc').onclick=function(){call('check','',function(t){if(t==='ok'){ctl=true;q('bc').className='on';q('bc').textContent='التحكم شغال';v.style.cursor='crosshair';msg('اكتب من الكيبورد مباشرة (بعد ما تضغط على خانة الكتابة في الجهاز)')}else{ctl=false;q('bc').className='';q('bc').textContent='تفعيل التحكم';v.style.cursor='default';say(t)}})};
 q('bb').onclick=function(){call('back')};
 q('bh').onclick=function(){call('home')};
 q('br').onclick=function(){call('recents')};
 q('bd').onclick=function(){call('del')};
 function sendText(){var t=q('tx').value;if(!t)return;call('text','&v='+encodeURIComponent(t),function(r){if(r==='ok'){q('tx').value='';msg('')}else{say(r)}})}
 q('bs').onclick=sendText;
-q('tx').onkeydown=function(e){if(e.key==='Enter')sendText()};
+var KE={},KA={};
+(function(){
+var n='abcdefghijklmnopqrstuvwxyz',d='1234567890',sh='!@#\u0024%^&*(',i,c;
+for(i=0;i<26;i++){c=n.charAt(i);KE['Key'+c.toUpperCase()]=[c,c.toUpperCase()]}
+for(i=0;i<10;i++){c=d.charAt(i);KE['Digit'+c]=[c,i===9?')':sh.charAt(i)];KE['Numpad'+c]=[c,c]}
+var pe={Minus:['-','_'],Equal:['=','+'],BracketLeft:['[','{'],BracketRight:[']','}'],Backslash:['\\','|'],Semicolon:[';',':'],Quote:["'",'"'],Comma:[',','<'],Period:['.','>'],Slash:['/','?'],Backquote:['`','~'],Space:[' ',' '],NumpadDecimal:['.','.'],NumpadAdd:['+','+'],NumpadSubtract:['-','-'],NumpadMultiply:['*','*'],NumpadDivide:['/','/']};
+var k;
+for(k in pe){KE[k]=pe[k]}
+for(k in KE){KA[k]=KE[k]}
+var ar={KeyQ:['ض','\u064E'],KeyW:['ص','\u064B'],KeyE:['ث','\u064F'],KeyR:['ق','\u064C'],KeyT:['ف','لإ'],KeyY:['غ','إ'],KeyU:['ع','`'],KeyI:['ه','÷'],KeyO:['خ','×'],KeyP:['ح','؛'],BracketLeft:['ج','<'],BracketRight:['د','>'],KeyA:['ش','\u0650'],KeyS:['س','\u064D'],KeyD:['ي',']'],KeyF:['ب','['],KeyG:['ل','لأ'],KeyH:['ا','أ'],KeyJ:['ت','ـ'],KeyK:['ن','،'],KeyL:['م','/'],Semicolon:['ك',':'],Quote:['ط','"'],KeyZ:['ئ','~'],KeyX:['ء','\u0652'],KeyC:['ؤ','}'],KeyV:['ر','{'],KeyB:['لا','لآ'],KeyN:['ى','آ'],KeyM:['ة',"'"],Comma:['و',','],Period:['ز','.'],Slash:['ظ','؟'],Backquote:['ذ','\u0651']};
+for(k in ar){KA[k]=ar[k]}
+})();
+function mk(e){
+var t=(lang==='ar'?KA:KE)[e.code];if(!t)return null;
+var s=e.shiftKey;
+if(lang==='en'&&/^Key/.test(e.code)&&e.getModifierState&&e.getModifierState('CapsLock')){s=!s}
+return t[s?1:0]}
+function setLang(l){lang=l;q('bl').textContent=(l==='ar')?'اللغة: عربي':'Language: English';try{localStorage.setItem('lg',l)}catch(x){}}
+q('bl').onclick=function(){setLang(lang==='ar'?'en':'ar')};
+try{var sl=localStorage.getItem('lg');if(sl==='en'||sl==='ar'){lang=sl}}catch(x){}
+setLang(lang);
+P.addEventListener('click',function(e){if(e.target.tagName==='BUTTON'){e.target.blur()}});
+var kq=[],kb=false;
+function kpush(t,val){var l=kq[kq.length-1];if(t==='c'&&l&&l[0]==='c'){l[1]+=val}else{kq.push([t,val])}kpump()}
+function kpump(){
+if(kb||!kq.length)return;
+kb=true;
+var it=kq.shift(),a=(it[0]==='c')?'text':it[0],x=(it[0]==='c')?'&v='+encodeURIComponent(it[1]):'';
+call(a,x,function(r){kb=false;if(r==='ok'){msg('')}else{kq=[];if(r==='fail'){msg('مفيش خانة كتابة مفتوحة على الجهاز، اضغط على الخانة الأول')}else{say(r)}}kpump()},function(){kb=false;kq=[]})}
+document.addEventListener('keydown',function(e){
+if(!ctl||e.isComposing)return;
+var a=document.activeElement;
+if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))return;
+if(e.ctrlKey||e.metaKey||e.altKey)return;
+if(e.key==='Backspace'){e.preventDefault();kpush('del','');return}
+if(e.key==='Enter'){e.preventDefault();kpush('enter','');return}
+var m=mk(e);
+if(m!==null){e.preventDefault();kpush('c',m)}});
+document.addEventListener('keyup',function(e){
+if(ctl&&(e.key===' '||e.key==='Enter')){var a=document.activeElement;if(a&&a.tagName==='BUTTON'){e.preventDefault()}}});
+q('tx').onkeydown=function(e){
+if(e.key==='Enter'){sendText();return}
+if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
+var m=mk(e);if(m===null)return;
+e.preventDefault();var t=q('tx');t.setRangeText(m,t.selectionStart,t.selectionEnd,'end')};
 q('bf').onclick=function(){var e=document.documentElement;if(e.requestFullscreen){e.requestFullscreen()}};
 function map(e){
 var r=v.getBoundingClientRect(),nw=v.naturalWidth,nh=v.naturalHeight;
@@ -224,7 +270,10 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
         val proj = projection ?: return
         val m = realMetrics()
         val longEdge = max(m.widthPixels, m.heightPixels)
-        val s = if (longEdge > 1280) 1280f / longEdge else 1f
+        val shortEdge = min(m.widthPixels, m.heightPixels)
+        // HD: short edge = 720 (e.g. 1280x720), long edge capped at 1920
+        var s = if (shortEdge > 720) 720f / shortEdge else 1f
+        if (longEdge * s > 1920f) s = 1920f / longEdge
         val w = (m.widthPixels * s).toInt() and 1.inv()
         val h = (m.heightPixels * s).toInt() and 1.inv()
         if (display != null && w == curW && h == curH) return
@@ -258,7 +307,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             full.copyPixelsFromBuffer(p.buffer)
             val bmp = if (rowPixels != img.width) Bitmap.createBitmap(full, 0, 0, img.width, img.height) else full
             val out = ByteArrayOutputStream(64 * 1024)
-            bmp.compress(Bitmap.CompressFormat.JPEG, 60, out)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 75, out)
             latest = out.toByteArray()
             frameId++
             if (bmp !== full) bmp.recycle()
@@ -372,6 +421,7 @@ send([[p[0],p[1],0],[p[0],y2,220]])},{passive:false});
             "back", "home", "recents" -> svc.act(a)
             "text" -> svc.typeText(q["v"] ?: "", false)
             "del" -> svc.typeText("", true)
+            "enter" -> svc.pressEnter()
             else -> false
         }
         return if (ok) "ok" else "fail"

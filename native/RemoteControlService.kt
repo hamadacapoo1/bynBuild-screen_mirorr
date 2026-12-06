@@ -106,4 +106,18 @@ class RemoteControlService : AccessibilityService() {
             return false
         }
     }
+
+    fun pressEnter(): Boolean {
+        try {
+            val root = rootInActiveWindow ?: return false
+            val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+            if (Build.VERSION.SDK_INT >= 30 &&
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            ) return true
+            if (node.isMultiLine) return typeText("\n", false)
+            return false
+        } catch (e: Exception) {
+            return false
+        }
+    }
 }

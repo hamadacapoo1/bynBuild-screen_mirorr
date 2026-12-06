@@ -49,6 +49,12 @@ jobs:
       - name: Build release APK
         run: flutter build apk --release --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }}
 
+      - name: Show signing fingerprint (should be identical in every build)
+        continue-on-error: true
+        run: |
+          APKSIGNER=$(ls $ANDROID_HOME/build-tools/*/apksigner | tail -1)
+          $APKSIGNER verify --print-certs build/app/outputs/flutter-apk/app-release.apk | head -3
+
       - uses: actions/upload-artifact@v4
         with:
           name: screen-cast-apk

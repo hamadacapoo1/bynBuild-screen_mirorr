@@ -53,3 +53,45 @@ for f, d in deps.items():
     if os.path.exists(f):
         with open(f, 'a', encoding='utf-8') as fh:
             fh.write(d)
+
+# ---- fixed signing key: every build is signed with the same key, so a new
+# version installs over the old one without uninstalling ----
+import shutil
+
+shutil.copy('native/debug.keystore', 'android/app/fixed.keystore')
+
+groovy_block = '''    signingConfigs {
+        fixed {
+            storeFile file("fixed.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
+
+'''
+kts_block = '''    signingConfigs {
+        create("fixed") {
+            storeFile = file("fixed.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+'''
+pat = re.compile(r'signingConfig\s*=?\s*signingConfigs(\.debug|\.getByName\("debug"\))')
+for f, block, repl in (
+    ('android/app/build.gradle', groovy_block, 'signingConfig signingConfigs.fixed'),
+    ('android/app/build.gradle.kts', kts_block, 'signingConfig = signingConfigs.getByName("fixed")'),
+):
+    if not os.path.exists(f):
+        continue
+    t = open(f, encoding='utf-8').read()
+    t2, n = pat.subn(repl, t)
+    if n == 0:
+        print('signing: pattern not found in', f, '- falling back to ~/.android/debug.keystore')
+        continue
+    t2 = re.sub(r'(\n)([ \t]*buildTypes\s*\{)', lambda m: '\n' + block + m.group(2), t2, count=1)
+    open(f, 'w', encoding='utf-8').write(t2)
+    print('signing: fixed key applied in', f)
