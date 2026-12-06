@@ -1,0 +1,148 @@
+package com.example.screen_cast
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+class MainActivity : FlutterActivity() {
+    private var pending: MethodChannel.Result? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "screencast")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> {
+                        if (MirrorService.running) {
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            pending = result
+                            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(mpm.createScreenCaptureIntent(), 1001)
+                        } catch (e: Exception) {
+                            pending = null
+                            result.error("START", e.message, null)
+                        }
+                    }
+                    "stop" -> {
+                        stopService(Intent(this, MirrorService::class.java))
+                        result.success(true)
+                    }
+                    "status" -> result.success(
+                        mapOf(
+                            "running" to MirrorService.running,
+                            "clients" to MirrorService.clients.get(),
+                            "ip" to localIp(),
+                            "port" to MirrorService.PORT
+                        )
+                    )
+                    "openCast" -> {
+                        var ok = false
+                        val actions = listOf(
+                            "android.settings.CAST_SETTINGS",
+                            Settings.ACTION_DISPLAY_SETTINGS,
+                            Settings.ACTION_SETTINGS
+                        )
+                        for (a in actions) {
+                            try {
+                                startActivity(Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                ok = true
+                                break
+                            } catch (e: Exception) {
+                            }
+                        }
+                        result.success(ok)
+                    }
+                    "version" -> {
+                        try {
+                            @Suppress("DEPRECATION")
+                            val pi = packageManager.getPackageInfo(packageName, 0)
+                            @Suppress("DEPRECATION")
+                            val code = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else pi.versionCode
+                            result.success(mapOf("code" to code, "name" to (pi.versionName ?: "")))
+                        } catch (e: Exception) {
+                            result.success(mapOf("code" to 0, "name" to ""))
+                        }
+                    }
+                    "cacheDir" -> result.success(cacheDir.absolutePath)
+                    "install" -> {
+                        try {
+                            val path = call.argument<String>("path") ?: throw IllegalArgumentException("no path")
+                            if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                                startActivity(
+                                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                                )
+                                result.success("permission")
+                            } else {
+                                val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", File(path))
+                                val i = Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(i)
+                                result.success("ok")
+                            }
+                        } catch (e: Exception) {
+                            result.error("INSTALL", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 1001) {
+            val r = pending
+            pending = null
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                val i = Intent(this, MirrorService::class.java)
+                    .putExtra("code", resultCode)
+                    .putExtra("data", data)
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                r?.success(true)
+            } else {
+                r?.success(false)
+            }
+        } else {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    private fun localIp(): String? {
+        try {
+            val en = NetworkInterface.getNetworkInterfaces() ?: return null
+            var fallback: String? = null
+            for (ni in en) {
+                if (!ni.isUp || ni.isLoopback) continue
+                val n = ni.name
+                if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("tun") || n.startsWith("dummy")) continue
+                for (a in ni.inetAddresses) {
+                    if (a is Inet4Address && !a.isLoopbackAddress && a.isSiteLocalAddress) {
+                        if (n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("eth") || n.startsWith("swlan")) {
+                            return a.hostAddress
+                        }
+                        if (fallback == null) fallback = a.hostAddress
+                    }
+                }
+            }
+            return fallback
+        } catch (e: Exception) {
+            return null
+        }
+    }
+}
